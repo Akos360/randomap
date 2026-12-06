@@ -9,12 +9,12 @@ function generate(seed: string, seaLevel: number) {
   return { island, ms: performance.now() - t }
 }
 
-// Debug view of the generator stages so far (cells, land, water).
+// Debug view of the generator stages so far (cells, land, water, biomes).
 // The real map renderer and UI replace this in later phases.
 export default function App() {
   const [seed, setSeed] = useState(() => new URLSearchParams(location.search).get('seed') ?? 'randomap')
   const [seaLevel, setSeaLevel] = useState(0)
-  const [view, setView] = useState<DebugView | 'cells'>('height')
+  const [view, setView] = useState<DebugView | 'cells'>('biomes')
   const canvas = useRef<HTMLCanvasElement>(null)
 
   const { island, ms } = useMemo(() => generate(seed, seaLevel), [seed, seaLevel])
@@ -46,6 +46,7 @@ export default function App() {
         <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
           View
           <select id="view" value={view} onChange={(e) => setView(e.target.value as DebugView | 'cells')} style={{ font: 'inherit' }}>
+            <option value="biomes">Biomes</option>
             <option value="height">Height</option>
             <option value="moisture">Moisture</option>
             <option value="cells">Cells</option>

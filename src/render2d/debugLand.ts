@@ -1,6 +1,9 @@
 import type { Island } from '../gen/island'
 
-export type DebugView = 'height' | 'moisture'
+// Placeholder palette for checking the generator; the styled map palette comes in Phase 7.
+const BIOME_COLOURS = ['#4a78a0', '#78afcd', '#e6d7a8', '#7f9b78', '#dcc896', '#a8c27a', '#b9b77e', '#5f8f4e', '#3f7543', '#6f8f6a', '#b5b9a0', '#9a958c', '#f2f2f2']
+
+export type DebugView = 'biomes' | 'height' | 'moisture'
 
 // Debug view for the land and water stages: height or moisture as colour,
 // lakes and rivers on top, the ocean shaded by distance from the coast.
@@ -12,6 +15,7 @@ function colour(island: Island, i: number, view: DebugView): string {
     return `rgb(${Math.round(150 - 80 * t)}, ${Math.round(185 - 70 * t)}, ${Math.round(200 - 40 * t)})`
   }
   if (lake[i]) return 'rgb(120, 175, 205)'
+  if (view === 'biomes') return BIOME_COLOURS[island.climate.biome[i]]
   if (view === 'moisture') {
     const m = moisture[i] // sand to deep green
     return `rgb(${Math.round(222 - 160 * m)}, ${Math.round(196 - 60 * m)}, ${Math.round(140 - 70 * m)})`
@@ -25,7 +29,7 @@ function colour(island: Island, i: number, view: DebugView): string {
   return `rgb(${Math.round(190 + 45 * u)}, ${Math.round(170 + 60 * u)}, ${Math.round(85 + 140 * u)})`
 }
 
-export function drawDebugLand(ctx: CanvasRenderingContext2D, island: Island, view: DebugView = 'height') {
+export function drawDebugLand(ctx: CanvasRenderingContext2D, island: Island, view: DebugView = 'biomes') {
   const { mesh, land, water } = island
   const { width, height } = ctx.canvas
   const s = Math.min(width / mesh.width, height / mesh.height)

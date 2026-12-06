@@ -1,6 +1,7 @@
 // The whole generation pipeline, one stage after another. Each stage draws
 // from its own random stream (seed + stage name), so changing one stage's
 // settings never reshuffles the stages before it.
+import { computeClimate, type Climate } from './biomes'
 import { DEFAULT_LAND, shapeLand, type Land, type LandParams } from './land'
 import { buildMesh, poissonPoints, spacingFor, type Mesh } from './mesh'
 import { rngFromSeed } from './random'
@@ -20,6 +21,7 @@ export interface Island {
   mesh: Mesh
   land: Land
   water: Water
+  climate: Climate
 }
 
 export function generateIsland(seed: string, params: IslandParams = DEFAULT_PARAMS): Island {
@@ -27,5 +29,6 @@ export function generateIsland(seed: string, params: IslandParams = DEFAULT_PARA
   const mesh = buildMesh(poissonPoints(stage('mesh'), MAP_SIZE, MAP_SIZE, spacingFor(MAP_SIZE, MAP_SIZE, params.cells)), MAP_SIZE, MAP_SIZE)
   const land = shapeLand(mesh, stage('land'), params)
   const water = computeWater(mesh, land, stage('water'), params)
-  return { seed, params, mesh, land, water }
+  const climate = computeClimate(mesh, land, water, params.seaLevel)
+  return { seed, params, mesh, land, water, climate }
 }

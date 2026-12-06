@@ -1,0 +1,7 @@
+# RandoMap
+
+> Type a seed, get an island. A procedural island generator that draws each island as a hand-drawn parchment map and as a 3D scene you can fly around.
+
+- Every island is fully determined by its seed and four settings in the URL, e.g. https://randomap-app.web.app/?seed=misty-harbour
+- Island of the day and a public gallery of islands saved by visitors.
+- Source: https://github.com/Akos360/randomap

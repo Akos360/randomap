@@ -16,6 +16,9 @@ const Scene3D = lazy(() => import('./render3d/Scene3D'))
 type View = 'map' | '3d' | DebugView | 'cells'
 
 const DEBUG = new URLSearchParams(location.search).has('debug')
+const HAS_WEBGL = (() => {
+  try { return !!document.createElement('canvas').getContext('webgl2') } catch { return false }
+})()
 const NARROW = '(max-width: 640px)'
 // Space the floating bars take up, so the whole map fits between them at first.
 const INSETS_WIDE: Insets = { top: 68, bottom: 88, side: 20 }
@@ -102,6 +105,7 @@ export default function App() {
     setSpins((n) => n + 1)
   }, [])
   const toggleView = useCallback(() => {
+    if (!HAS_WEBGL) return
     setView((v) => (v === '3d' ? 'map' : '3d'))
     setFlying(false)
   }, [])
@@ -188,12 +192,13 @@ export default function App() {
         <h1 className="wordmark">RandoMap</h1>
         <div className="seg" role="group" aria-label="View">
           <button type="button" aria-pressed={view === 'map'} onClick={() => { setView('map'); setFlying(false) }} title="Map view (M)">Map</button>
-          <button type="button" aria-pressed={view === '3d'} onClick={() => setView('3d')} title="3D view (M)">3D</button>
+          <button type="button" aria-pressed={view === '3d'} onClick={() => setView('3d')} disabled={!HAS_WEBGL}
+            title={HAS_WEBGL ? '3D view (M)' : '3D needs WebGL, which this browser has turned off'}>3D</button>
         </div>
         <div className="actions">
           {view === '3d' && (
             <button type="button" className="btn" aria-pressed={flying} onClick={() => setFlying((f) => !f)} aria-label={flying ? 'Stop flying' : 'Fly around the island'} title={flying ? 'Stop flying' : 'Fly around the island'}>
-              <Icon d="M2 12l9-2 3-7 2 1-1 7 6 2v2l-6-1-2 7h-2v-7l-9 1z" />
+              <Icon d="M21 3L3 10.5l7 2.5 2.5 7zM10 13l11-10" />
               <span className="lbl">{flying ? 'Stop' : 'Fly'}</span>
             </button>
           )}

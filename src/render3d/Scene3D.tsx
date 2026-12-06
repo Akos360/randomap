@@ -13,6 +13,10 @@ import { buildHeightfield, cellHeight, SEA_DEPTH } from './heightfield'
 import { PALETTE } from '../render2d/model'
 
 const GRID = 257
+// Phones and small machines get a lighter scene: fewer pixels, smaller shadow and colour maps.
+const nav = navigator as Navigator & { deviceMemory?: number }
+const LOW_END = matchMedia('(pointer: coarse)').matches || (navigator.hardwareConcurrency ?? 8) <= 4 || (nav.deviceMemory ?? 8) <= 4
+const QUALITY = LOW_END ? { dpr: [1, 1.5] as [number, number], shadow: 1024, texture: 1024 } : { dpr: [1, 2] as [number, number], shadow: 2048, texture: 2048 }
 const SKY = '#cfd9d6'
 const SUN = new THREE.Vector3(-0.55, 0.62, -0.55).normalize()
 
@@ -32,7 +36,7 @@ export default function Scene3D(props: Scene3DProps) {
     <div style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden' }}>
     <Canvas
       shadows={{ type: THREE.PCFShadowMap }}
-      dpr={[1, 2]}
+      dpr={QUALITY.dpr}
       camera={{ fov: 42, near: 2, far: 5000, position: [0, 1250, 0.01] }}
       gl={{ antialias: true }}
       style={{ touchAction: 'none' }}
@@ -46,7 +50,7 @@ export default function Scene3D(props: Scene3DProps) {
         position={SUN.clone().multiplyScalar(900).toArray()}
         intensity={2.1}
         color="#fff3dc"
-        shadow-mapSize={[2048, 2048]}
+        shadow-mapSize={[QUALITY.shadow, QUALITY.shadow]}
         shadow-camera-left={-600}
         shadow-camera-right={600}
         shadow-camera-top={600}
@@ -124,7 +128,7 @@ function Terrain({ model }: { model: MapModel }) {
     geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2))
     geometry.setIndex(new THREE.BufferAttribute(index, 1))
     geometry.computeVertexNormals()
-    const texture = new THREE.CanvasTexture(renderTerrainTexture(model, 2048))
+    const texture = new THREE.CanvasTexture(renderTerrainTexture(model, QUALITY.texture))
     texture.colorSpace = THREE.SRGBColorSpace
     texture.anisotropy = 8
     return { geometry, texture }

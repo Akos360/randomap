@@ -70,6 +70,7 @@ button { font: inherit; color: inherit; }
 }
 .seg button + button { border-left: 1px solid var(--rule); }
 .seg button[aria-pressed='true'] { background: var(--ink); color: var(--paper); }
+.seg button:disabled { opacity: 0.4; cursor: not-allowed; }
 
 :focus-visible { outline: 2px solid var(--sea); outline-offset: 2px; }
 .seg button:focus-visible { outline-offset: -3px; }

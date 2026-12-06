@@ -1,9 +1,35 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { BIOME_NAMES, type Biome } from '../gen/biomes'
+import type { Island } from '../gen/island'
 import { renderMap, type View } from '../render2d/draw'
 import { fontsReady } from '../render2d/exportPng'
 import type { MapModel } from '../render2d/model'
 
 const MAX_ZOOM = 12
+const PAN_STEP = 0.15 // share of the visible map one arrow press moves
+const ZOOM_STEP = 1.4
+
+/** What a click on a named place shows. */
+interface Info { name: string; kind: string; lines: string[]; x: number; y: number; model: MapModel }
+
+const KIND_LABEL = { capital: 'Capital', town: 'Town', village: 'Village', peak: 'Peak', lake: 'Lake', river: 'River mouth' }
+
+/** The named place nearest map point (x, y), if one is within `reach` map units. */
+function placeAt(island: Island, x: number, y: number, reach: number): Omit<Info, 'x' | 'y' | 'model'> | null {
+  const { mesh, land, water, climate, params, settlements } = island
+  const places = [...settlements.settlements, ...settlements.features]
+  let best = null, bestD = reach
+  for (const p of places) {
+    const d = Math.hypot(mesh.points[2 * p.cell] - x, mesh.points[2 * p.cell + 1] - y)
+    if (d < bestD) { best = p; bestD = d }
+  }
+  if (!best) return null
+  const c = best.cell
+  const h = Math.max(0, (water.filled[c] - params.seaLevel) / (1 - params.seaLevel))
+  const lines = [`Elevation ${Math.round((h * 2400) / 10) * 10} m`, BIOME_NAMES[climate.biome[c] as Biome]]
+  if (land.coastDistance[c] === 1 && best.kind !== 'river') lines.push('On the coast')
+  return { name: best.name, kind: KIND_LABEL[best.kind], lines }
+}
 
 /**
  * The drawn map with pan (drag) and zoom (wheel, pinch, double-click).
@@ -14,11 +40,12 @@ const MAX_ZOOM = 12
 export interface Insets { top: number; bottom: number; side: number }
 const NO_INSETS: Insets = { top: 0, bottom: 0, side: 0 }
 
-export function MapView({ model, insets = NO_INSETS }: { model: MapModel; insets?: Insets }) {
+export function MapView({ model, insets = NO_INSETS, ink = false }: { model: MapModel; insets?: Insets; ink?: boolean }) {
   const { island } = model
   const canvas = useRef<HTMLCanvasElement>(null)
   const cam = useRef({ zoom: 1, cx: island.mesh.width / 2, cy: island.mesh.height / 2 })
   const redraw = useRef<() => void>(() => {})
+  const [info, setInfo] = useState<Info | null>(null)
 
   useEffect(() => {
     const c = canvas.current!
@@ -37,7 +64,7 @@ export function MapView({ model, insets = NO_INSETS }: { model: MapModel; insets
       const clamp = (v: number, half: number) => (half >= mapW / 2 ? mapW / 2 : Math.min(mapW - half, Math.max(half, v)))
       cam.current.cx = clamp(cam.current.cx, freeW / 2 / scale)
       cam.current.cy = clamp(cam.current.cy, freeH / 2 / scale)
-      return { scale, ox: midX - cam.current.cx * scale, oy: midY - cam.current.cy * scale, labelScale: d * zoom ** 0.35, detail: zoom }
+      return { scale, ox: midX - cam.current.cx * scale, oy: midY - cam.current.cy * scale, labelScale: d * zoom ** 0.35, detail: zoom, ink }
     }
     const draw = () => {
       frame = 0
@@ -46,6 +73,7 @@ export function MapView({ model, insets = NO_INSETS }: { model: MapModel; insets
       if (import.meta.env.DEV) c.dataset.drawMs = (performance.now() - t).toFixed(1)
     }
     const schedule = () => { if (!frame) frame = requestAnimationFrame(draw) }
+    const moved = () => { setInfo(null); schedule() }
     redraw.current = schedule
 
     const resize = () => {
@@ -72,13 +100,15 @@ export function MapView({ model, insets = NO_INSETS }: { model: MapModel; insets
       const v = viewFor()
       cam.current.cx += before.x - (before.sx - v.ox) / v.scale
       cam.current.cy += before.y - (before.sy - v.oy) / v.scale
-      schedule()
+      moved()
     }
 
     const pointers = new Map<number, { x: number; y: number }>()
     let pinch = 0
+    let press: { x: number; y: number } | null = null // a press that has not moved yet may be a click
     const onDown = (e: PointerEvent) => {
       c.setPointerCapture(e.pointerId)
+      press = pointers.size === 0 ? { x: e.clientX, y: e.clientY } : null
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
       if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinch = Math.hypot(a.x - b.x, a.y - b.y) }
     }
@@ -86,11 +116,13 @@ export function MapView({ model, insets = NO_INSETS }: { model: MapModel; insets
       const prev = pointers.get(e.pointerId)
       if (!prev) return
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 4) press = null
+      if (press) return
       if (pointers.size === 1) {
         const v = viewFor()
         cam.current.cx -= ((e.clientX - prev.x) * devicePixelRatio) / v.scale
         cam.current.cy -= ((e.clientY - prev.y) * devicePixelRatio) / v.scale
-        schedule()
+        moved()
       } else if (pointers.size === 2) {
         const [a, b] = [...pointers.values()]
         const d = Math.hypot(a.x - b.x, a.y - b.y)
@@ -98,7 +130,35 @@ export function MapView({ model, insets = NO_INSETS }: { model: MapModel; insets
         pinch = d
       }
     }
-    const onUp = (e: PointerEvent) => { pointers.delete(e.pointerId); pinch = 0 }
+    const onUp = (e: PointerEvent) => {
+      pointers.delete(e.pointerId); pinch = 0
+      if (!press || e.type !== 'pointerup') return
+      press = null
+      const p = toMap(e.clientX, e.clientY), v = viewFor()
+      const r = c.getBoundingClientRect()
+      const found = placeAt(model.island, p.x, p.y, (22 * devicePixelRatio) / v.scale)
+      setInfo(found && { ...found, x: e.clientX - r.left, y: e.clientY - r.top, model })
+    }
+    // Keyboard: arrows pan, + and - zoom about the centre.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return
+      if (e.key === 'Escape') { setInfo(null); return }
+      if ((e.target as HTMLElement).matches('input, textarea, select') || document.querySelector('dialog.gallery[open]')) return
+      const v = viewFor()
+      const stepX = (c.width * PAN_STEP) / v.scale, stepY = (c.height * PAN_STEP) / v.scale
+      const r = c.getBoundingClientRect()
+      const k = e.key
+      if (k === 'ArrowLeft') cam.current.cx -= stepX
+      else if (k === 'ArrowRight') cam.current.cx += stepX
+      else if (k === 'ArrowUp') cam.current.cy -= stepY
+      else if (k === 'ArrowDown') cam.current.cy += stepY
+      else if (k === '+' || k === '=') return zoomAt(r.left + r.width / 2, r.top + r.height / 2, ZOOM_STEP)
+      else if (k === '-' || k === '_') return zoomAt(r.left + r.width / 2, r.top + r.height / 2, 1 / ZOOM_STEP)
+      else return
+      e.preventDefault()
+      moved()
+    }
+    addEventListener('keydown', onKey)
     const onWheel = (e: WheelEvent) => { e.preventDefault(); zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0015)) }
     const onDouble = (e: MouseEvent) => zoomAt(e.clientX, e.clientY, 2)
     c.addEventListener('pointerdown', onDown)
@@ -108,6 +168,7 @@ export function MapView({ model, insets = NO_INSETS }: { model: MapModel; insets
     c.addEventListener('wheel', onWheel, { passive: false })
     c.addEventListener('dblclick', onDouble)
     return () => {
+      removeEventListener('keydown', onKey)
       ro.disconnect()
       cancelAnimationFrame(frame)
       c.removeEventListener('pointerdown', onDown)
@@ -117,14 +178,23 @@ export function MapView({ model, insets = NO_INSETS }: { model: MapModel; insets
       c.removeEventListener('wheel', onWheel)
       c.removeEventListener('dblclick', onDouble)
     }
-  }, [model, insets])
+  }, [model, insets, ink])
 
   return (
+    <>
     <canvas
       ref={canvas}
       role="img"
       aria-label={`Map of ${island.settlements.islandName}: ${island.settlements.settlements.length} settlements. Drag to pan, scroll or pinch to zoom.`}
-      style={{ width: '100%', height: '100%', display: 'block', touchAction: 'none', cursor: 'grab' }}
+      className={ink ? 'map-canvas ink' : 'map-canvas'}
     />
+    {info?.model === model && (
+      <div className="place-card" role="dialog" aria-label={info.name} style={{ left: info.x, top: info.y }}>
+        <p className="place-name">{info.name}</p>
+        <p className="place-kind">{info.kind}</p>
+        {info.lines.map((l) => <p key={l}>{l}</p>)}
+      </div>
+    )}
+    </>
   )
 }

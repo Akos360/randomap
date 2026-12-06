@@ -42,6 +42,17 @@ function initialState(): MapState {
   return new URLSearchParams(location.search).has('seed') ? state : { ...state, seed: randomSeed() }
 }
 
+const HISTORY = 10 // islands the back button can return to
+const INK_KEY = 'randomap:ink'
+
+// Starting points for the sliders; each keeps the current seed.
+const PRESETS: { name: string; params: Partial<MapState['params']> }[] = [
+  { name: 'Archipelago', params: { seaLevel: 0.18, roughness: 1.5, rivers: 0.8, towns: 6 } },
+  { name: 'Big island', params: { seaLevel: -0.25, roughness: 0.8, rivers: 1.2, towns: 8 } },
+  { name: 'Rugged highlands', params: { seaLevel: -0.05, roughness: 1.6, rivers: 1.4, towns: 3 } },
+  { name: 'Dry lands', params: { seaLevel: 0.1, roughness: 1, rivers: 0.3, towns: 3 } },
+]
+
 function formatValue(spec: ParamSpec, v: number): string {
   if (spec.key === 'towns') return String(v)
   if (spec.key === 'seaLevel') return v === 0 ? '0' : `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(2)}`
@@ -58,6 +69,8 @@ export default function App() {
   const [galleryOpen, setGalleryOpen] = useState(false)
   const [galleryVersion, setGalleryVersion] = useState(0)
   const [saving, setSaving] = useState(false)
+  const [past, setPast] = useState<MapState[]>([])
+  const [ink, setInk] = useState(() => localStorage.getItem(INK_KEY) === '1')
   const { result, stage } = useIsland(state.seed, state.params)
   const model = result?.model ?? null
   const narrow = useMedia(NARROW)
@@ -99,10 +112,23 @@ export default function App() {
     toastTimer.current = window.setTimeout(() => setToast(''), 2600)
   }, [])
 
+  // Moving to another island remembers the current one for the back button.
+  const goTo = useCallback((next: MapState) => {
+    setPast((p) => [...p, state].slice(-HISTORY))
+    setState(next)
+  }, [state])
   const reroll = useCallback(() => {
-    setState((s) => ({ ...s, seed: randomSeed() }))
+    goTo({ ...state, seed: randomSeed() })
     setSpins((n) => n + 1)
-  }, [])
+  }, [goTo, state])
+  const back = useCallback(() => {
+    if (!past.length) return
+    setState(past[past.length - 1])
+    setPast((p) => p.slice(0, -1))
+    setSpins((n) => n - 1)
+  }, [past])
+
+  useEffect(() => { localStorage.setItem(INK_KEY, ink ? '1' : '0') }, [ink])
   const toggleView = useCallback(() => {
     if (!HAS_WEBGL) return
     setView((v) => (v === '3d' ? 'map' : '3d'))
@@ -118,13 +144,15 @@ export default function App() {
       if (document.querySelector('dialog.gallery[open]')) return
       const k = e.key.toLowerCase()
       if (k === 'r') reroll()
+      else if (k === 'b') back()
+      else if (k === 'i') setInk((v) => !v)
       else if (k === 'm') toggleView()
       else if (k === 's') setSettingsOpen((o) => !o)
       else if (k === 'g') setGalleryOpen(true)
     }
     addEventListener('keydown', onKey)
     return () => removeEventListener('keydown', onKey)
-  }, [reroll, toggleView])
+  }, [reroll, back, toggleView])
 
   const share = async () => {
     const url = location.href
@@ -145,7 +173,7 @@ export default function App() {
   const download = async () => {
     if (!model) return
     notify('Drawing a large map for download…')
-    await exportPng(model)
+    await exportPng(model, ink)
   }
 
   const save = async () => {
@@ -162,13 +190,22 @@ export default function App() {
     }
   }
 
+  const copySeed = async () => {
+    try {
+      await navigator.clipboard.writeText(state.seed)
+      notify(`Seed “${state.seed}” copied.`)
+    } catch {
+      notify('Copying was blocked. Select the seed and copy it by hand.')
+    }
+  }
+
   const setParam = (key: ParamSpec['key'], v: number) => setState((s) => ({ ...s, params: { ...s.params, [key]: v } }))
   const isDefault = PARAM_SPECS.every((p) => state.params[p.key] === DEFAULT_PARAMS[p.key])
 
   return (
     <div className="app">
       <main className="stage" aria-busy={!!stage}>
-        {view === 'map' ? model && <MapView model={model} insets={insets} />
+        {view === 'map' ? model && <MapView model={model} insets={insets} ink={ink} />
           : view === '3d' ? model && (
             // any touch, drag or scroll on the 3D view hands the camera back to the user
             <div className="scene" onPointerDown={() => setFlying(false)} onWheel={() => setFlying(false)}>
@@ -201,6 +238,12 @@ export default function App() {
               <span className="lbl">{flying ? 'Stop' : 'Fly'}</span>
             </button>
           )}
+          {view === 'map' && (
+            <button type="button" className="btn" aria-pressed={ink} onClick={() => setInk((v) => !v)} aria-label="Ink on dark paper" title="Ink on dark paper (I)">
+              <Icon d="M12 3a9 9 0 100 18V3z M12 3a9 9 0 010 18" />
+              <span className="lbl">Ink</span>
+            </button>
+          )}
           <button type="button" className="btn" onClick={share} disabled={!result} aria-label="Share this island" title="Share this island">
             <Icon d="M15 5l-6 4m0 6l6 4M18 7a2.5 2.5 0 100-5 2.5 2.5 0 000 5zM6 14.5a2.5 2.5 0 100-5 2.5 2.5 0 000 5zM18 22a2.5 2.5 0 100-5 2.5 2.5 0 000 5z" />
             <span className="lbl">Share</span>
@@ -226,6 +269,12 @@ export default function App() {
           <input id="seed" value={state.seed} maxLength={64} spellCheck={false} autoComplete="off"
             onChange={(e) => setState((s) => ({ ...s, seed: e.target.value }))} />
         </label>
+        <button type="button" className="btn icon" onClick={copySeed} aria-label="Copy seed" title="Copy seed">
+          <Icon d="M9 9h11v11H9zM5 15H4V4h11v1" />
+        </button>
+        <button type="button" className="btn icon" onClick={back} disabled={!past.length} aria-label="Previous island" title="Previous island (B)">
+          <Icon d="M9 14L4 9l5-5M4 9h11a5 5 0 010 10h-3" />
+        </button>
         <button type="button" className="seal" onClick={reroll} aria-label="New island" title="New island (R)">
           <WaxSeal turn={spins} />
         </button>
@@ -244,6 +293,13 @@ export default function App() {
           <button type="button" className="btn close" onClick={() => setSettingsOpen(false)} aria-label="Close settings">
             <Icon d="M6 6l12 12M18 6L6 18" />
           </button>
+        </div>
+        <div className="presets" role="group" aria-label="Presets">
+          {PRESETS.map((p) => (
+            <button type="button" key={p.name} className="btn chip"
+              aria-pressed={Object.entries(p.params).every(([k, v]) => state.params[k as ParamSpec['key']] === v)}
+              onClick={() => setState((s) => ({ ...s, params: { ...s.params, ...p.params } }))}>{p.name}</button>
+          ))}
         </div>
         {PARAM_SPECS.map((spec) => {
           const v = state.params[spec.key]
@@ -269,11 +325,11 @@ export default function App() {
             </select>
           </label>
         )}
-        <p className="keys"><span><kbd>R</kbd> new island</span><span><kbd>M</kbd> map / 3D</span><span><kbd>S</kbd> settings</span><span><kbd>G</kbd> gallery</span></p>
+        <p className="keys"><span><kbd>R</kbd> new island</span><span><kbd>M</kbd> map / 3D</span><span><kbd>S</kbd> settings</span><span><kbd>G</kbd> gallery</span><span><kbd>B</kbd> back</span><span><kbd>I</kbd> ink</span><span><kbd>←↑→↓</kbd> pan</span><span><kbd>+</kbd><kbd>−</kbd> zoom</span></p>
       </dialog>
 
       <Gallery open={galleryOpen} onClose={() => setGalleryOpen(false)} version={galleryVersion}
-        onPick={(picked) => { setState(picked); setView((v) => (v === '3d' ? v : 'map')) }} />
+        onPick={(picked) => { goTo(picked); setView((v) => (v === '3d' ? v : 'map')) }} />
 
       <div className="toasts" role="region" aria-label="Notifications">
         <p role="status" className={toast ? 'toast show' : 'toast'}>{toast}</p>

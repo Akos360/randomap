@@ -24,11 +24,19 @@ export interface View {
    * streams, hills, dense forest and ground marks fade in as it grows.
    */
   detail: number
+  /**
+   * Ink-on-dark style: the canvas is shown through a CSS invert filter, so
+   * the table around the sheet is pre-inverted to come out dark again.
+   */
+  ink?: boolean
 }
 
 /** 0 below `from`, 1 above `to`, linear between. */
 const fade = (detail: number, from: number, to: number) => Math.max(0, Math.min(1, (detail - from) / (to - from)))
 const BACKDROP = '#0f1316'
+const INK_BACKDROP = '#f0ece9' // BACKDROP inverted
+/** CSS/canvas filter that turns the parchment map into light ink on dark paper. */
+export const INK_FILTER = 'invert(1) hue-rotate(180deg)'
 
 export const FONTS = {
   title: '"IM Fell English SC", Georgia, serif',
@@ -47,11 +55,11 @@ export function renderMap(ctx: CanvasRenderingContext2D, model: MapModel, view: 
   const sheet = { x: view.ox, y: view.oy, w: mesh.width * view.scale, h: mesh.height * view.scale }
 
   ctx.save()
-  ctx.fillStyle = BACKDROP
+  ctx.fillStyle = view.ink ? INK_BACKDROP : BACKDROP
   ctx.fillRect(0, 0, width, height)
   // the map as a sheet lying on a dark table
   ctx.save()
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.65)'
+  ctx.shadowColor = view.ink ? 'rgba(255, 255, 255, 0.65)' : 'rgba(0, 0, 0, 0.65)'
   ctx.shadowBlur = 40 * view.labelScale
   ctx.shadowOffsetY = 8 * view.labelScale
   ctx.fillStyle = PALETTE.paper

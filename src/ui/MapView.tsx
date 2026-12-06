@@ -10,7 +10,11 @@ const MAX_ZOOM = 8
  * Zoom and pan live in a ref, not React state: they change every frame
  * during a gesture and only the canvas needs to know.
  */
-export function MapView({ model }: { model: MapModel }) {
+/** Screen space (CSS px) covered by floating controls; the map fits in what is left. */
+export interface Insets { top: number; bottom: number; side: number }
+const NO_INSETS: Insets = { top: 0, bottom: 0, side: 0 }
+
+export function MapView({ model, insets = NO_INSETS }: { model: MapModel; insets?: Insets }) {
   const { island } = model
   const canvas = useRef<HTMLCanvasElement>(null)
   const cam = useRef({ zoom: 1, cx: island.mesh.width / 2, cy: island.mesh.height / 2 })
@@ -23,15 +27,17 @@ export function MapView({ model }: { model: MapModel }) {
     let frame = 0
 
     const viewFor = (): View => {
-      const w = c.width, h = c.height
-      const fit = Math.min(w, h) / mapW
+      const w = c.width, h = c.height, d = devicePixelRatio
+      // the free area between the floating bars
+      const freeW = Math.max(1, w - 2 * insets.side * d), freeH = Math.max(1, h - (insets.top + insets.bottom) * d)
+      const midX = w / 2, midY = insets.top * d + freeH / 2
       const { zoom } = cam.current
-      const scale = fit * zoom
-      // keep the visible window inside the map
-      const half = Math.min(w, h) / 2 / scale
-      cam.current.cx = Math.min(mapW - half, Math.max(half, cam.current.cx))
-      cam.current.cy = Math.min(mapW - half, Math.max(half, cam.current.cy))
-      return { scale, ox: w / 2 - cam.current.cx * scale, oy: h / 2 - cam.current.cy * scale, labelScale: devicePixelRatio * zoom ** 0.35 }
+      const scale = (Math.min(freeW, freeH) / mapW) * zoom
+      // keep the visible window inside the map on each axis; centre an axis that already shows it all
+      const clamp = (v: number, half: number) => (half >= mapW / 2 ? mapW / 2 : Math.min(mapW - half, Math.max(half, v)))
+      cam.current.cx = clamp(cam.current.cx, freeW / 2 / scale)
+      cam.current.cy = clamp(cam.current.cy, freeH / 2 / scale)
+      return { scale, ox: midX - cam.current.cx * scale, oy: midY - cam.current.cy * scale, labelScale: d * zoom ** 0.35 }
     }
     const draw = () => {
       frame = 0
@@ -111,7 +117,7 @@ export function MapView({ model }: { model: MapModel }) {
       c.removeEventListener('wheel', onWheel)
       c.removeEventListener('dblclick', onDouble)
     }
-  }, [model])
+  }, [model, insets])
 
   return (
     <canvas

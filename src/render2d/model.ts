@@ -77,7 +77,8 @@ export const PALETTE = {
   } as Record<number, number[]>,
 }
 
-export function buildMapModel(island: Island): MapModel {
+/** preview skips the close-up layers (contours, streams, hills, marks, dense forest) for speed. */
+export function buildMapModel(island: Island, preview = false): MapModel {
   const { mesh, land, water, climate, settlements, params } = island
   const { count, points, neighborStart, neighbors } = mesh
   const rng = rngFromSeed(`${island.seed}:map`)
@@ -109,7 +110,7 @@ export function buildMapModel(island: Island): MapModel {
   for (let i = 0; i < count; i++) if (isStream(i) && water.downslope[i] >= 0 && isStream(water.downslope[i])) streamUp[water.downslope[i]] = 1
   const streamSources = []
   for (let i = 0; i < count; i++) if (isStream(i) && !isRiver(i) && !streamUp[i]) streamSources.push(i)
-  const streams = chains(streamSources, isStream, streamWidth)
+  const streams = preview ? [] : chains(streamSources, isStream, streamWidth)
 
   function chains(starts: number[], isR: (i: number) => boolean, widthOf: (i: number) => number): RiverLine[] {
   const out: RiverLine[] = []
@@ -158,7 +159,7 @@ export function buildMapModel(island: Island): MapModel {
 
   // --- Contours ------------------------------------------------------------
   const contours: Contour[] = []
-  for (let level = 1; level <= 9; level++) {
+  for (let level = 1; level <= (preview ? 0 : 9); level++) {
     const L = level / 10
     for (const loop of boundaryLoops(mesh, (i) => !land.ocean[i] && !water.lake[i] && height(i) >= L)) {
       if (loop.length < 16) continue
@@ -228,14 +229,14 @@ export function buildMapModel(island: Island): MapModel {
   const trees0 = spaced(treeCandidates, () => 6.5)
   // Dense fill between the tier-0 trees (kept first, so they win every overlap).
   const fill: Tree[] = []
-  for (const t of treeCandidates) {
+  for (const t of preview ? [] : treeCandidates) {
     for (let k = 0; k < 3; k++) fill.push({ x: t.x + (rng() - 0.5) * 8, y: t.y + (rng() - 0.5) * 8, kind: t.kind, size: 2.1 + rng() * 1.1, tier: 1 })
   }
   const trees = spaced([...trees0, ...fill], (t) => (t.tier ? 3.3 : 6.5)).sort((a, b) => a.y - b.y)
 
   const forested = (b: number) => b === Biome.Forest || b === Biome.Taiga || b === Biome.Rainforest
   const hillCandidates: Mountain[] = []
-  for (let i = 0; i < count; i++) {
+  for (let i = 0; i < (preview ? 0 : count); i++) {
     const h = height(i)
     if (nearWater[i] || h < 0.26 || h >= 0.5 || forested(climate.biome[i])) continue
     hillCandidates.push({ x: px(i) + (rng() - 0.5) * 6, y: py(i) + (rng() - 0.5) * 6, size: (4.5 + 7 * h) * (0.85 + rng() * 0.3), snow: false })
@@ -244,7 +245,7 @@ export function buildMapModel(island: Island): MapModel {
     .filter((m) => !mountains.includes(m)).sort((a, b) => a.y - b.y)
 
   const markCandidates: Mark[] = []
-  for (let i = 0; i < count; i++) {
+  for (let i = 0; i < (preview ? 0 : count); i++) {
     // below hill height, so marks never sit under hill or mountain symbols
     if (busy[i] || land.ocean[i] || water.lake[i] || height(i) >= 0.26) continue
     const b = climate.biome[i]
@@ -264,19 +265,18 @@ export function buildMapModel(island: Island): MapModel {
     if (n < least) { least = n; compass = c }
   }
 
-  const { tint, tintFlat } = buildTint(island) ?? { tint: null, tintFlat: null }
+  const { tint, tintFlat } = buildTint(island, preview ? 1 : 2) ?? { tint: null, tintFlat: null }
   return { island, coast, lakes, rivers, streams, contours, roads, mountains, trees, hills, marks, riverPaths, compass, tint, tintFlat }
 }
 
 /**
- * Colour layer at one pixel per map unit: biome tints and sea depth per cell,
+ * Colour layer at RES pixels per map unit (2 keeps close zooms sharp, previews use 1): biome tints and sea depth per cell,
  * softened by a blur, then shaded per pixel from the detailed relief so every
  * ridge and gully reads. Also returns the unshaded colours for the 3D view.
  */
-function buildTint(island: Island): { tint: HTMLCanvasElement | OffscreenCanvas; tintFlat: HTMLCanvasElement | OffscreenCanvas } | null {
+function buildTint(island: Island, RES: number): { tint: HTMLCanvasElement | OffscreenCanvas; tintFlat: HTMLCanvasElement | OffscreenCanvas } | null {
   const { mesh, land, water, climate, relief } = island
   const { count, polygonStart, polygonXY } = mesh
-  const RES = 2 // canvas pixels per map unit, so close zooms stay sharp
   const W = mesh.width * RES, H = mesh.height * RES
   const canvas = makeCanvas(W, H)
   if (!canvas) return null

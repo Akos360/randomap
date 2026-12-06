@@ -31,16 +31,38 @@ export interface Island {
 export const STAGES = ['Scattering points', 'Raising land', 'Running rivers', 'Growing biomes', 'Founding towns', 'Carving relief', 'Inking the map'] as const
 export type Stage = (typeof STAGES)[number]
 
-export function generateIsland(seed: string, params: IslandParams = DEFAULT_PARAMS, onStage?: (stage: Stage) => void): Island {
+/**
+ * Results of earlier runs, reused when only later settings changed: moving
+ * the towns slider skips everything up to the towns, any slider skips the
+ * mesh. Stages never modify their inputs, so sharing them is safe.
+ */
+export interface StageCache {
+  mesh?: { key: string; value: Mesh }
+  land?: { key: string; value: Land }
+  water?: { key: string; value: Water; climate: Climate }
+}
+
+/** Cache key of everything up to the water stage (the relief depends on exactly that). */
+export const waterKey = (seed: string, p: IslandParams) => `${seed}|${p.cells}|${p.seaLevel}|${p.roughness}|${p.rivers}`
+
+export function generateIsland(seed: string, params: IslandParams = DEFAULT_PARAMS, onStage?: (stage: Stage) => void, cache?: StageCache): Island {
   const rng = (name: string) => rngFromSeed(`${seed}:${name}`)
+  const meshKey = `${seed}|${params.cells}`, landKey = `${meshKey}|${params.seaLevel}|${params.roughness}`, wKey = waterKey(seed, params)
   onStage?.('Scattering points')
-  const mesh = buildMesh(poissonPoints(rng('mesh'), MAP_SIZE, MAP_SIZE, spacingFor(MAP_SIZE, MAP_SIZE, params.cells)), MAP_SIZE, MAP_SIZE)
+  const mesh = cache?.mesh?.key === meshKey ? cache.mesh.value
+    : buildMesh(poissonPoints(rng('mesh'), MAP_SIZE, MAP_SIZE, spacingFor(MAP_SIZE, MAP_SIZE, params.cells)), MAP_SIZE, MAP_SIZE)
   onStage?.('Raising land')
-  const land = shapeLand(mesh, rng('land'), params)
+  const land = cache?.land?.key === landKey ? cache.land.value : shapeLand(mesh, rng('land'), params)
   onStage?.('Running rivers')
-  const water = computeWater(mesh, land, rng('water'), params)
+  const cachedWater = cache?.water?.key === wKey ? cache.water : null
+  const water = cachedWater?.value ?? computeWater(mesh, land, rng('water'), params)
   onStage?.('Growing biomes')
-  const climate = computeClimate(mesh, land, water, params.seaLevel)
+  const climate = cachedWater?.climate ?? computeClimate(mesh, land, water, params.seaLevel)
+  if (cache) {
+    cache.mesh = { key: meshKey, value: mesh }
+    cache.land = { key: landKey, value: land }
+    cache.water = { key: wKey, value: water, climate }
+  }
   onStage?.('Founding towns')
   const settlements = placeSettlements(mesh, land, water, climate, rng('settlements'), params)
   return { seed, params, mesh, land, water, climate, settlements }

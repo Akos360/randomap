@@ -12,7 +12,13 @@ const vertexKey = (x: number, y: number) => `${Math.round(x * 1000)}_${Math.roun
  * Voronoi edges between cells inside and outside it. Each loop is a closed
  * ring (the first point is not repeated at the end).
  */
-export function boundaryLoops(mesh: Mesh, inside: (cell: number) => boolean): Line[] {
+interface EdgeTable { vx: number[]; vy: number[]; a: Int32Array; b: Int32Array; left: Int32Array; right: Int32Array }
+const edgeTables = new WeakMap<Mesh, EdgeTable>()
+
+/** Every Voronoi edge once, with its two vertices and the cells either side (-1 off the map). Built once per mesh. */
+function edgeTable(mesh: Mesh): EdgeTable {
+  const cached = edgeTables.get(mesh)
+  if (cached) return cached
   const { count, polygonStart, polygonXY } = mesh
   const vid = new Map<string, number>()
   const vx: number[] = [], vy: number[] = []
@@ -22,11 +28,8 @@ export function boundaryLoops(mesh: Mesh, inside: (cell: number) => boolean): Li
     if (id === undefined) { id = vx.length; vid.set(k, id); vx.push(x); vy.push(y) }
     return id
   }
-
-  // Every Voronoi edge is shared by two cells; an edge whose two cells
-  // disagree about `inside` is part of the outline.
-  const open = new Map<string, { cell: number; a: number; b: number }>()
-  const edges: [number, number][] = []
+  const open = new Map<number, number>() // edge key -> index in the lists below
+  const A: number[] = [], B: number[] = [], L: number[] = [], R: number[] = []
   for (let i = 0; i < count; i++) {
     const s = polygonStart[i], e = polygonStart[i + 1]
     for (let k = s; k < e; k++) {
@@ -34,18 +37,34 @@ export function boundaryLoops(mesh: Mesh, inside: (cell: number) => boolean): Li
       const a = vertex(polygonXY[2 * k], polygonXY[2 * k + 1])
       const b = vertex(polygonXY[2 * n], polygonXY[2 * n + 1])
       if (a === b) continue
-      const key = a < b ? `${a}|${b}` : `${b}|${a}`
-      const other = open.get(key)
-      if (other) {
-        open.delete(key)
-        if (inside(other.cell) !== inside(i)) edges.push([a, b])
-      } else {
-        open.set(key, { cell: i, a, b })
-      }
+      const key = a < b ? a * 4194304 + b : b * 4194304 + a
+      const idx = open.get(key)
+      if (idx !== undefined) { R[idx] = i; open.delete(key) }
+      else { open.set(key, A.length); A.push(a); B.push(b); L.push(i); R.push(-1) }
     }
   }
-  // Edges seen once lie on the map border; they close regions that reach it.
-  for (const { cell, a, b } of open.values()) if (inside(cell)) edges.push([a, b])
+  const t = { vx, vy, a: Int32Array.from(A), b: Int32Array.from(B), left: Int32Array.from(L), right: Int32Array.from(R) }
+  edgeTables.set(mesh, t)
+  return t
+}
+
+/**
+ * Closed outlines of a region of cells (e.g. all land), traced along the
+ * Voronoi edges between cells inside and outside it. Each loop is a closed
+ * ring (the first point is not repeated at the end).
+ */
+export function boundaryLoops(mesh: Mesh, inside: (cell: number) => boolean): Line[] {
+  const t = edgeTable(mesh)
+  const { vx, vy } = t
+  const flags = new Uint8Array(mesh.count)
+  for (let i = 0; i < mesh.count; i++) flags[i] = inside(i) ? 1 : 0
+  // An edge whose two cells disagree is part of the outline; edges on the
+  // map border close regions that reach it.
+  const edges: [number, number][] = []
+  for (let k = 0; k < t.a.length; k++) {
+    const l = flags[t.left[k]], r = t.right[k] < 0 ? 0 : flags[t.right[k]]
+    if (l !== r) edges.push([t.a[k], t.b[k]])
+  }
 
   // Chain the edges into loops by walking from vertex to vertex.
   const adj = new Map<number, number[]>()

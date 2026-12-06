@@ -14,7 +14,7 @@ export interface IslandParams extends LandParams, WaterParams, SettlementParams 
   cells: number
 }
 
-export const DEFAULT_PARAMS: IslandParams = { cells: 8000, ...DEFAULT_LAND, ...DEFAULT_WATER, ...DEFAULT_SETTLEMENTS }
+export const DEFAULT_PARAMS: IslandParams = { cells: 16000, ...DEFAULT_LAND, ...DEFAULT_WATER, ...DEFAULT_SETTLEMENTS }
 
 export interface Island {
   seed: string
@@ -24,9 +24,11 @@ export interface Island {
   water: Water
   climate: Climate
   settlements: Settlements
+  /** Detailed height grid (see render3d/heightfield), added in the worker. */
+  relief?: Float32Array
 }
 
-export const STAGES = ['Scattering points', 'Raising land', 'Running rivers', 'Growing biomes', 'Founding towns'] as const
+export const STAGES = ['Scattering points', 'Raising land', 'Running rivers', 'Growing biomes', 'Founding towns', 'Carving relief', 'Inking the map'] as const
 export type Stage = (typeof STAGES)[number]
 
 export function generateIsland(seed: string, params: IslandParams = DEFAULT_PARAMS, onStage?: (stage: Stage) => void): Island {
@@ -53,5 +55,6 @@ export function islandBuffers(island: Island): ArrayBuffer[] {
   for (const part of [island.mesh, island.land, island.water, island.climate]) {
     for (const v of Object.values(part)) if (ArrayBuffer.isView(v)) found.add(v.buffer as ArrayBuffer)
   }
+  if (island.relief) found.add(island.relief.buffer as ArrayBuffer)
   return [...found]
 }

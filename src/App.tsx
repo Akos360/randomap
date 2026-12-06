@@ -4,7 +4,6 @@ import { PARAM_SPECS, readState, writeState, type MapState, type ParamSpec } fro
 import { drawDebugCells } from './render2d/debugCells'
 import { drawDebugLand, type DebugView } from './render2d/debugLand'
 import { exportPng } from './render2d/exportPng'
-import { buildMapModel } from './render2d/model'
 import { ErrorBoundary } from './ui/ErrorBoundary'
 import { Gallery } from './ui/Gallery'
 import { MapView, type Insets } from './ui/MapView'
@@ -60,7 +59,7 @@ export default function App() {
   const [galleryVersion, setGalleryVersion] = useState(0)
   const [saving, setSaving] = useState(false)
   const { result, stage } = useIsland(state.seed, state.params)
-  const model = useMemo(() => (result ? buildMapModel(result.island) : null), [result])
+  const model = result?.model ?? null
   const narrow = useMedia(NARROW)
   const reducedMotion = useMedia('(prefers-reduced-motion: reduce)')
   const debugCanvas = useRef<HTMLCanvasElement>(null)

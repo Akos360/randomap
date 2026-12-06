@@ -9,7 +9,21 @@ import { boundaryLoops, chaikin, densify, wobble, type Line } from './geometry'
 
 export interface Mountain { x: number; y: number; size: number; snow: boolean }
 export const TreeKind = { Broadleaf: 0, Conifer: 1, Jungle: 2 } as const
-export interface Tree { x: number; y: number; kind: number; size: number }
+/** tier 0 is always drawn; tier 1 fills the forest in when zoomed in. */
+export interface Tree { x: number; y: number; kind: number; size: number; tier: number }
+/** A canvas on the page, or an OffscreenCanvas / ImageBitmap from the worker. */
+export type TintImage = HTMLCanvasElement | OffscreenCanvas | ImageBitmap
+
+function makeCanvas(w: number, h: number): HTMLCanvasElement | OffscreenCanvas | null {
+  if (typeof document !== 'undefined') return Object.assign(document.createElement('canvas'), { width: w, height: h })
+  return typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : null
+}
+type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D
+
+export const MarkKind = { Grass: 0, Reed: 1, Dune: 2, Rock: 3 } as const
+/** Small ground marks that only appear close up. */
+export interface Mark { x: number; y: number; kind: number; size: number }
+export interface Contour { line: Line; index: boolean }
 /** River as flat triples: x, y, width. */
 export type RiverLine = number[]
 
@@ -18,15 +32,24 @@ export interface MapModel {
   coast: Line[]
   lakes: Line[]
   rivers: RiverLine[]
+  /** Smaller streams, shown when zoomed in. */
+  streams: RiverLine[]
+  /** Elevation contour lines; every third is an index contour. */
+  contours: Contour[]
   roads: Line[]
   mountains: Mountain[]
   trees: Tree[]
+  /** Low rounded hills, shown when zoomed in. */
+  hills: Mountain[]
+  marks: Mark[]
   /** Upstream path from each named river's mouth (for curved labels), keyed by mouth cell. */
   riverPaths: Map<number, Line>
   /** Centre of the sea corner for the compass rose. */
   compass: { x: number; y: number }
   /** Soft colour layer (biome tints with hill shading), drawn scaled over the whole map. */
-  tint: HTMLCanvasElement | null
+  tint: TintImage | null
+  /** The same colours without shading, for the lit 3D terrain. */
+  tintFlat: TintImage | null
 }
 
 // Muted watercolour tints, chosen to sit on parchment.
@@ -78,15 +101,26 @@ export function buildMapModel(island: Island): MapModel {
   for (let i = 0; i < count; i++) if (isRiver(i) && !hasUpstream[i]) sources.push(i)
   sources.sort((a, b) => water.flow[b] - water.flow[a] || a - b)
   const visited = new Uint8Array(count)
-  const rivers: RiverLine[] = []
-  for (const s of sources) {
+  const rivers = chains(sources, isRiver, widthOf)
+  // Streams: smaller flows, ending where they meet a river.
+  const isStream = (i: number) => !land.ocean[i] && !water.lake[i] && water.flow[i] >= water.riverThreshold * 0.3
+  const streamWidth = (i: number) => Math.min(0.75, 0.22 + 0.3 * Math.sqrt(water.flow[i] / (water.riverThreshold * 0.3)))
+  const streamUp = new Uint8Array(count)
+  for (let i = 0; i < count; i++) if (isStream(i) && water.downslope[i] >= 0 && isStream(water.downslope[i])) streamUp[water.downslope[i]] = 1
+  const streamSources = []
+  for (let i = 0; i < count; i++) if (isStream(i) && !isRiver(i) && !streamUp[i]) streamSources.push(i)
+  const streams = chains(streamSources, isStream, streamWidth)
+
+  function chains(starts: number[], isR: (i: number) => boolean, widthOf: (i: number) => number): RiverLine[] {
+  const out: RiverLine[] = []
+  for (const s of starts) {
     const line: number[] = [px(s), py(s), 0.3] // taper in from nothing
     let c = s
     for (;;) {
       visited[c] = 1
       const d = water.downslope[c]
       if (d < 0) break
-      if (!isRiver(d)) {
+      if (!isR(d)) {
         // into the sea or a lake: stop halfway, at the shore
         line.push((px(c) + px(d)) / 2, (py(c) + py(d)) / 2, widthOf(c))
         break
@@ -95,7 +129,9 @@ export function buildMapModel(island: Island): MapModel {
       if (visited[d]) break // joined an existing river
       c = d
     }
-    if (line.length >= 9) rivers.push(chaikin(line, 2, false, 3))
+    if (line.length >= 9) out.push(chaikin(line, 2, false, 3))
+  }
+  return out
   }
 
   // Paths for curved river names: from the mouth, walk upstream along the
@@ -119,6 +155,16 @@ export function buildMapModel(island: Island): MapModel {
 
   // --- Roads -----------------------------------------------------------------
   const roads = settlements.roads.map((r) => wobble(chaikin(r.flatMap((c) => [px(c), py(c)]), 2, false), noise, 0.8, 0.08))
+
+  // --- Contours ------------------------------------------------------------
+  const contours: Contour[] = []
+  for (let level = 1; level <= 9; level++) {
+    const L = level / 10
+    for (const loop of boundaryLoops(mesh, (i) => !land.ocean[i] && !water.lake[i] && height(i) >= L)) {
+      if (loop.length < 16) continue
+      contours.push({ line: wobble(chaikin(loop, 2, true), noise, 0.6, 0.07), index: level % 3 === 0 })
+    }
+  }
 
   // --- Symbols ---------------------------------------------------------------
   const busy = new Uint8Array(count) // cells where symbols would clutter: roads, towns, rivers
@@ -177,9 +223,37 @@ export function buildMapModel(island: Island): MapModel {
     const b = climate.biome[i]
     const kind = b === Biome.Forest ? TreeKind.Broadleaf : b === Biome.Taiga ? TreeKind.Conifer : b === Biome.Rainforest ? TreeKind.Jungle : -1
     if (kind < 0) continue
-    for (let t = 0; t < 2; t++) treeCandidates.push({ x: px(i) + (rng() - 0.5) * 9, y: py(i) + (rng() - 0.5) * 9, kind, size: 3.2 + rng() * 1.6 })
+    for (let t = 0; t < 2; t++) treeCandidates.push({ x: px(i) + (rng() - 0.5) * 9, y: py(i) + (rng() - 0.5) * 9, kind, size: 3.2 + rng() * 1.6, tier: 0 })
   }
-  const trees = spaced(treeCandidates, () => 6.5).sort((a, b) => a.y - b.y)
+  const trees0 = spaced(treeCandidates, () => 6.5)
+  // Dense fill between the tier-0 trees (kept first, so they win every overlap).
+  const fill: Tree[] = []
+  for (const t of treeCandidates) {
+    for (let k = 0; k < 3; k++) fill.push({ x: t.x + (rng() - 0.5) * 8, y: t.y + (rng() - 0.5) * 8, kind: t.kind, size: 2.1 + rng() * 1.1, tier: 1 })
+  }
+  const trees = spaced([...trees0, ...fill], (t) => (t.tier ? 3.3 : 6.5)).sort((a, b) => a.y - b.y)
+
+  const forested = (b: number) => b === Biome.Forest || b === Biome.Taiga || b === Biome.Rainforest
+  const hillCandidates: Mountain[] = []
+  for (let i = 0; i < count; i++) {
+    const h = height(i)
+    if (nearWater[i] || h < 0.26 || h >= 0.5 || forested(climate.biome[i])) continue
+    hillCandidates.push({ x: px(i) + (rng() - 0.5) * 6, y: py(i) + (rng() - 0.5) * 6, size: (4.5 + 7 * h) * (0.85 + rng() * 0.3), snow: false })
+  }
+  const hills = spaced([...mountains, ...hillCandidates.sort((a, b) => b.size - a.size)], (m) => m.size * 1.7)
+    .filter((m) => !mountains.includes(m)).sort((a, b) => a.y - b.y)
+
+  const markCandidates: Mark[] = []
+  for (let i = 0; i < count; i++) {
+    // below hill height, so marks never sit under hill or mountain symbols
+    if (busy[i] || land.ocean[i] || water.lake[i] || height(i) >= 0.26) continue
+    const b = climate.biome[i]
+    const kind = b === Biome.Grassland || b === Biome.Shrubland ? MarkKind.Grass : b === Biome.Marsh ? MarkKind.Reed
+      : b === Biome.Desert ? MarkKind.Dune : b === Biome.Tundra || b === Biome.Rock ? MarkKind.Rock : -1
+    if (kind < 0) continue
+    for (let t = 0; t < 2; t++) markCandidates.push({ x: px(i) + (rng() - 0.5) * 8, y: py(i) + (rng() - 0.5) * 8, kind, size: 1.6 + rng() * 1.2 })
+  }
+  const marks = spaced(markCandidates, () => 4.5)
 
   // --- Compass: the corner with the least land ----------------------------------
   const corners = [{ x: 115, y: 885 }, { x: 885, y: 885 }, { x: 115, y: 115 }, { x: 885, y: 115 }]
@@ -190,43 +264,32 @@ export function buildMapModel(island: Island): MapModel {
     if (n < least) { least = n; compass = c }
   }
 
-  return { island, coast, lakes, rivers, roads, mountains, trees, riverPaths, compass, tint: buildTint(island) }
+  const { tint, tintFlat } = buildTint(island) ?? { tint: null, tintFlat: null }
+  return { island, coast, lakes, rivers, streams, contours, roads, mountains, trees, hills, marks, riverPaths, compass, tint, tintFlat }
 }
 
-/** Low-resolution colour layer: biome tint, hill shading and sea depth, softened by upscaling. */
-function buildTint(island: Island): HTMLCanvasElement | null {
-  if (typeof document === 'undefined') return null
-  const { mesh, land, water, climate, params } = island
-  const { count, points, neighborStart, neighbors, polygonStart, polygonXY } = mesh
-  const res = 0.5 // canvas pixels per map unit
-  const canvas = document.createElement('canvas')
-  canvas.width = Math.round(mesh.width * res)
-  canvas.height = Math.round(mesh.height * res)
-  const ctx = canvas.getContext('2d')!
-  ctx.scale(res, res)
-
+/**
+ * Colour layer at one pixel per map unit: biome tints and sea depth per cell,
+ * softened by a blur, then shaded per pixel from the detailed relief so every
+ * ridge and gully reads. Also returns the unshaded colours for the 3D view.
+ */
+function buildTint(island: Island): { tint: HTMLCanvasElement | OffscreenCanvas; tintFlat: HTMLCanvasElement | OffscreenCanvas } | null {
+  const { mesh, land, water, climate, relief } = island
+  const { count, polygonStart, polygonXY } = mesh
+  const RES = 2 // canvas pixels per map unit, so close zooms stay sharp
+  const W = mesh.width * RES, H = mesh.height * RES
+  const canvas = makeCanvas(W, H)
+  if (!canvas) return null
+  const ctx = canvas.getContext('2d') as Ctx2D
+  ctx.scale(RES, RES)
   for (let i = 0; i < count; i++) {
     let rgb: number[]
     if (land.ocean[i]) {
-      const t = Math.min(1, -land.coastDistance[i] / 10)
+      const t = Math.min(1, -land.coastDistance[i] / 14)
       rgb = PALETTE.seaNear.map((v, k) => v + (PALETTE.seaFar[k] - v) * t)
-    } else if (water.lake[i]) {
-      rgb = PALETTE.lake
-    } else {
-      // Hill shading: light from the north-west. Estimate the slope from the
-      // height differences to the neighbours.
-      let gx = 0, gy = 0
-      for (let k = neighborStart[i]; k < neighborStart[i + 1]; k++) {
-        const j = neighbors[k]
-        const dx = points[2 * j] - points[2 * i], dy = points[2 * j + 1] - points[2 * i + 1]
-        const dh = (Math.max(params.seaLevel, water.filled[j]) - water.filled[i]) / (dx * dx + dy * dy)
-        gx += dh * dx; gy += dh * dy
-      }
-      const shade = Math.max(-1, Math.min(1, (gx + gy) * 40))
-      const base = PALETTE.biome[climate.biome[i]] ?? PALETTE.biome[Biome.Grassland]
-      rgb = base.map((v) => v * (1 + 0.22 * shade))
-    }
-    ctx.fillStyle = `rgb(${rgb.map((v) => Math.round(Math.max(0, Math.min(255, v)))).join(',')})`
+    } else if (water.lake[i]) rgb = PALETTE.lake
+    else rgb = PALETTE.biome[climate.biome[i]] ?? PALETTE.biome[Biome.Grassland]
+    ctx.fillStyle = `rgb(${rgb.map((v) => Math.round(v)).join(',')})`
     ctx.strokeStyle = ctx.fillStyle
     ctx.lineWidth = 1.2
     const a = polygonStart[i], b = polygonStart[i + 1]
@@ -238,11 +301,47 @@ function buildTint(island: Island): HTMLCanvasElement | null {
     ctx.stroke()
   }
   // Blur away the cell facets (browsers without canvas filters just skip this).
-  const soft = document.createElement('canvas')
-  soft.width = canvas.width
-  soft.height = canvas.height
-  const sctx = soft.getContext('2d')!
-  sctx.filter = 'blur(2px)'
-  sctx.drawImage(canvas, 0, 0)
-  return soft
+  const flat = makeCanvas(W, H)!
+  const fctx = flat.getContext('2d') as Ctx2D
+  fctx.filter = `blur(${3 * RES}px)`
+  fctx.drawImage(canvas, 0, 0)
+  fctx.filter = 'none'
+
+  const tint = makeCanvas(W, H)!
+  const tctx = tint.getContext('2d') as Ctx2D
+  tctx.drawImage(flat, 0, 0)
+  if (!relief) return { tint, tintFlat: flat }
+
+  // Hill shading, light from the north-west: a brightness factor per relief
+  // grid point, then interpolated smoothly to every pixel.
+  const n = Math.round(Math.sqrt(relief.length))
+  const g = mesh.width / (n - 1) // map units between grid points
+  const exaggerate = 2
+  const lx = -0.55, ly = -0.55, lz = 0.63
+  const shade = new Float32Array(n * n).fill(1)
+  for (let j = 1; j < n - 1; j++) {
+    for (let i = 1; i < n - 1; i++) {
+      const k = j * n + i
+      if (relief[k] <= 0.3) continue // water
+      const dx = ((relief[k + 1] - relief[k - 1]) / (2 * g)) * exaggerate
+      const dy = ((relief[k + n] - relief[k - n]) / (2 * g)) * exaggerate
+      const lit = (-dx * lx - dy * ly + lz) / Math.hypot(dx, dy, 1) / lz // 1 on flat ground
+      shade[k] = Math.max(0.66, Math.min(1.22, 1 + 0.4 * (lit - 1)))
+    }
+  }
+  const img = tctx.getImageData(0, 0, W, H)
+  const d = img.data
+  for (let y = 0; y < H; y++) {
+    const fy = (y / (H - 1)) * (n - 1), j = Math.min(n - 2, Math.floor(fy)), ty = fy - j
+    for (let x = 0; x < W; x++) {
+      const fx = (x / (W - 1)) * (n - 1), i = Math.min(n - 2, Math.floor(fx)), tx = fx - i
+      const k = j * n + i
+      const f = (shade[k] * (1 - tx) + shade[k + 1] * tx) * (1 - ty) + (shade[k + n] * (1 - tx) + shade[k + n + 1] * tx) * ty
+      if (f === 1) continue
+      const o = 4 * (y * W + x)
+      d[o] *= f; d[o + 1] *= f; d[o + 2] *= f
+    }
+  }
+  tctx.putImageData(img, 0, 0)
+  return { tint, tintFlat: flat }
 }

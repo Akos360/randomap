@@ -5,7 +5,7 @@
 import type { Settlement } from '../gen/settlements'
 import { tracePath, type Line } from './geometry'
 import { placeLabels, type Box, type LabelRequest } from './labels'
-import { PALETTE, TreeKind, type MapModel } from './model'
+import { MarkKind, PALETTE, TreeKind, type MapModel } from './model'
 import { paperTexture } from './paper'
 
 export interface View {
@@ -19,7 +19,16 @@ export interface View {
    * pixels: device pixel ratio, grown gently with zoom.
    */
   labelScale: number
+  /**
+   * Level of detail, the zoom factor (1 = whole map on screen). Contours,
+   * streams, hills, dense forest and ground marks fade in as it grows.
+   */
+  detail: number
 }
+
+/** 0 below `from`, 1 above `to`, linear between. */
+const fade = (detail: number, from: number, to: number) => Math.max(0, Math.min(1, (detail - from) / (to - from)))
+const BACKDROP = '#0f1316'
 
 export const FONTS = {
   title: '"IM Fell English SC", Georgia, serif',
@@ -33,9 +42,21 @@ export function renderMap(ctx: CanvasRenderingContext2D, model: MapModel, view: 
   const { mesh } = island
   const u = view.labelScale / view.scale // map units per (scaled) CSS pixel of label size
 
+  // Labels and symbols only need to cover the visible part of the map.
+  const visible = { x0: -view.ox / view.scale, y0: -view.oy / view.scale, x1: (width - view.ox) / view.scale, y1: (height - view.oy) / view.scale }
+  const sheet = { x: view.ox, y: view.oy, w: mesh.width * view.scale, h: mesh.height * view.scale }
+
   ctx.save()
-  ctx.fillStyle = PALETTE.paper
+  ctx.fillStyle = BACKDROP
   ctx.fillRect(0, 0, width, height)
+  // the map as a sheet lying on a dark table
+  ctx.save()
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.65)'
+  ctx.shadowBlur = 40 * view.labelScale
+  ctx.shadowOffsetY = 8 * view.labelScale
+  ctx.fillStyle = PALETTE.paper
+  ctx.fillRect(sheet.x, sheet.y, sheet.w, sheet.h)
+  ctx.restore()
   ctx.translate(view.ox, view.oy)
   ctx.scale(view.scale, view.scale)
   ctx.lineJoin = 'round'
@@ -82,6 +103,21 @@ export function renderMap(ctx: CanvasRenderingContext2D, model: MapModel, view: 
   ctx.stroke(coastPath)
   ctx.restore()
 
+  // 3b. Contour lines on land, fading in with zoom (index contours first).
+  const cIndex = 0.3 * fade(view.detail, 1, 1.7), cMinor = 0.26 * fade(view.detail, 1.4, 2.3)
+  if (cIndex > 0 || cMinor > 0) {
+    ctx.save()
+    ctx.clip(coastPath)
+    for (const c of model.contours) {
+      const a = c.index ? cIndex : cMinor
+      if (a <= 0) continue
+      ctx.strokeStyle = `rgba(88, 62, 38, ${a})`
+      ctx.lineWidth = c.index ? 0.75 : 0.42
+      ctx.beginPath(); tracePath(ctx, c.line, true); ctx.stroke()
+    }
+    ctx.restore()
+  }
+
   // 4. Lakes.
   ctx.fillStyle = `rgb(${PALETTE.lake.join(',')})`
   ctx.strokeStyle = PALETTE.ink
@@ -95,8 +131,19 @@ export function renderMap(ctx: CanvasRenderingContext2D, model: MapModel, view: 
   ctx.lineWidth = 1.5
   ctx.stroke(coastPath)
 
-  // 6. Rivers: short segments so the width can grow downstream.
+  // 6. Streams (close up), then rivers: short segments so the width can grow downstream.
   ctx.strokeStyle = PALETTE.river
+  const streamAlpha = fade(view.detail, 1.5, 2.4)
+  if (streamAlpha > 0) {
+    ctx.globalAlpha = streamAlpha * 0.9
+    for (const r of model.streams) {
+      for (let i = 3; i < r.length; i += 3) {
+        ctx.lineWidth = (r[i - 1] + r[i + 2]) / 2
+        ctx.beginPath(); ctx.moveTo(r[i - 3], r[i - 2]); ctx.lineTo(r[i], r[i + 1]); ctx.stroke()
+      }
+    }
+    ctx.globalAlpha = 1
+  }
   for (const r of model.rivers) {
     for (let i = 3; i < r.length; i += 3) {
       ctx.lineWidth = (r[i - 1] + r[i + 2]) / 2
@@ -111,9 +158,15 @@ export function renderMap(ctx: CanvasRenderingContext2D, model: MapModel, view: 
   for (const road of model.roads) { ctx.beginPath(); tracePath(ctx, road, false); ctx.stroke() }
   ctx.setLineDash([])
 
-  // 8. Trees and mountains.
-  drawTrees(ctx, model)
-  drawMountains(ctx, model)
+  // 8. Ground marks, hills, trees and mountains, culled to the visible area.
+  const pad = 30
+  const inView = (p: { x: number; y: number }) => p.x > visible.x0 - pad && p.x < visible.x1 + pad && p.y > visible.y0 - pad && p.y < visible.y1 + pad
+  const markAlpha = fade(view.detail, 2.8, 4)
+  if (markAlpha > 0) drawMarks(ctx, model.marks.filter(inView), markAlpha)
+  const hillAlpha = fade(view.detail, 1.3, 2)
+  if (hillAlpha > 0) { ctx.globalAlpha = hillAlpha; drawHills(ctx, model.hills.filter(inView)); ctx.globalAlpha = 1 }
+  drawTrees(ctx, model.trees.filter(inView), fade(view.detail, 2, 2.9))
+  drawMountains(ctx, model.mountains.filter(inView))
   ctx.restore() // end map clip
 
   // 9. Frame, compass, scale bar, title.
@@ -124,28 +177,34 @@ export function renderMap(ctx: CanvasRenderingContext2D, model: MapModel, view: 
 
   // 10. Towns and labels at constant screen size.
   // Labels must fit in the visible part of the map, not just the map.
-  const visible = { x0: -view.ox / view.scale, y0: -view.oy / view.scale, x1: (width - view.ox) / view.scale, y1: (height - view.oy) / view.scale }
   drawSettlementsAndLabels(ctx, model, u, titleBox, visible)
 
   ctx.restore()
 
-  // 11. Paper texture and vignette over everything, in screen space.
+  // 11. Paper texture and vignette on the sheet only, in screen space.
   ctx.save()
+  ctx.beginPath(); ctx.rect(sheet.x, sheet.y, sheet.w, sheet.h); ctx.clip()
   ctx.globalCompositeOperation = 'multiply'
   const pattern = ctx.createPattern(paperTexture(), 'repeat')
-  if (pattern) { ctx.fillStyle = pattern; ctx.fillRect(0, 0, width, height) }
-  const g = ctx.createRadialGradient(width / 2, height / 2, Math.min(width, height) * 0.35, width / 2, height / 2, Math.max(width, height) * 0.75)
+  if (pattern) {
+    pattern.setTransform(new DOMMatrix().translate(sheet.x, sheet.y))
+    ctx.fillStyle = pattern; ctx.fillRect(sheet.x, sheet.y, sheet.w, sheet.h)
+  }
+  const cx = sheet.x + sheet.w / 2, cy = sheet.y + sheet.h / 2
+  const g = ctx.createRadialGradient(cx, cy, sheet.w * 0.35, cx, cy, sheet.w * 0.75)
   g.addColorStop(0, 'rgba(255,255,255,0)')
   g.addColorStop(1, 'rgba(150,115,70,0.35)')
   ctx.fillStyle = g
-  ctx.fillRect(0, 0, width, height)
+  ctx.fillRect(sheet.x, sheet.y, sheet.w, sheet.h)
   ctx.restore()
 }
 
-function drawTrees(ctx: CanvasRenderingContext2D, model: MapModel) {
+function drawTrees(ctx: CanvasRenderingContext2D, trees: MapModel['trees'], denseAlpha: number) {
   ctx.lineWidth = 0.55
   ctx.strokeStyle = PALETTE.ink
-  for (const t of model.trees) {
+  for (const t of trees) {
+    if (t.tier) { if (denseAlpha <= 0) continue; ctx.globalAlpha = denseAlpha; ctx.lineWidth = 0.4 }
+    else { ctx.globalAlpha = 1; ctx.lineWidth = 0.55 }
     const s = t.size
     ctx.beginPath()
     if (t.kind === TreeKind.Conifer) {
@@ -159,10 +218,54 @@ function drawTrees(ctx: CanvasRenderingContext2D, model: MapModel) {
     ctx.fill(); ctx.stroke()
     ctx.beginPath(); ctx.moveTo(t.x, t.y); ctx.lineTo(t.x, t.y + s * 0.35); ctx.stroke()
   }
+  ctx.globalAlpha = 1
 }
 
-function drawMountains(ctx: CanvasRenderingContext2D, model: MapModel) {
-  for (const m of model.mountains) {
+function drawHills(ctx: CanvasRenderingContext2D, hills: MapModel['hills']) {
+  for (const m of hills) {
+    const s = m.size, w = s * 1.1
+    ctx.beginPath(); ctx.moveTo(m.x - w, m.y); ctx.quadraticCurveTo(m.x, m.y - s * 1.25, m.x + w, m.y); ctx.closePath()
+    ctx.fillStyle = '#e3d6b6'
+    ctx.fill()
+    ctx.strokeStyle = 'rgba(59, 46, 33, 0.45)'
+    ctx.lineWidth = 0.4
+    ctx.beginPath()
+    for (let k = 1; k <= 3; k++) {
+      const t = 0.35 + k * 0.17
+      const x0 = m.x + w * (2 * t - 1), y0 = m.y - s * 1.25 * 2 * t * (1 - t) * 0.95
+      ctx.moveTo(x0, y0); ctx.lineTo(x0 - s * 0.12, m.y - 0.3)
+    }
+    ctx.stroke()
+    ctx.strokeStyle = PALETTE.ink
+    ctx.lineWidth = 0.7
+    ctx.beginPath(); ctx.moveTo(m.x - w, m.y); ctx.quadraticCurveTo(m.x, m.y - s * 1.25, m.x + w, m.y); ctx.stroke()
+  }
+}
+
+function drawMarks(ctx: CanvasRenderingContext2D, marks: MapModel['marks'], alpha: number) {
+  ctx.strokeStyle = `rgba(59, 46, 33, ${0.5 * alpha})`
+  ctx.lineWidth = 0.32
+  ctx.beginPath()
+  for (const m of marks) {
+    const s = m.size, x = m.x, y = m.y
+    if (m.kind === MarkKind.Grass) {
+      ctx.moveTo(x - s * 0.5, y); ctx.lineTo(x - s * 0.7, y - s * 0.8)
+      ctx.moveTo(x, y); ctx.lineTo(x, y - s)
+      ctx.moveTo(x + s * 0.5, y); ctx.lineTo(x + s * 0.7, y - s * 0.8)
+    } else if (m.kind === MarkKind.Reed) {
+      ctx.moveTo(x - s, y); ctx.lineTo(x + s, y)
+      for (const dx of [-0.6, 0, 0.6]) { ctx.moveTo(x + dx * s, y); ctx.lineTo(x + dx * s, y - s * (dx ? 0.8 : 1.2)) }
+    } else if (m.kind === MarkKind.Dune) {
+      ctx.moveTo(x - s * 1.2, y); ctx.quadraticCurveTo(x - s * 0.2, y - s * 0.9, x + s * 1.2, y)
+    } else {
+      ctx.moveTo(x - s * 0.7, y); ctx.lineTo(x - s * 0.2, y - s * 0.6); ctx.lineTo(x + s * 0.5, y - s * 0.4); ctx.lineTo(x + s * 0.7, y)
+    }
+  }
+  ctx.stroke()
+}
+
+function drawMountains(ctx: CanvasRenderingContext2D, mountains: MapModel['mountains']) {
+  for (const m of mountains) {
     const s = m.size, w = s * 0.95
     const peakX = m.x + s * 0.08, peakY = m.y - s
     // lit west face
@@ -482,22 +585,23 @@ export function renderTerrainTexture(model: MapModel, size: number): HTMLCanvasE
   ctx.scale(s, s)
   ctx.lineJoin = 'round'
   ctx.lineCap = 'round'
-  if (model.tint) {
+  const colour = model.tintFlat ?? model.tint
+  if (colour) {
     ctx.imageSmoothingQuality = 'high'
-    ctx.drawImage(model.tint, 0, 0, mesh.width, mesh.height)
+    ctx.drawImage(colour, 0, 0, mesh.width, mesh.height)
   }
   ctx.fillStyle = `rgb(${PALETTE.lake.join(',')})`
   for (const loop of model.lakes) { ctx.beginPath(); tracePath(ctx, loop, true); ctx.fill() }
   ctx.strokeStyle = PALETTE.river
-  for (const r of model.rivers) {
+  for (const r of [...model.streams, ...model.rivers]) {
     for (let i = 3; i < r.length; i += 3) {
       ctx.lineWidth = (r[i - 1] + r[i + 2]) / 2
       ctx.beginPath(); ctx.moveTo(r[i - 3], r[i - 2]); ctx.lineTo(r[i], r[i + 1]); ctx.stroke()
     }
   }
   ctx.strokeStyle = PALETTE.road
-  ctx.lineWidth = 1.2
-  ctx.setLineDash([4, 2.6])
+  ctx.lineWidth = 0.7
+  ctx.setLineDash([2.6, 1.8])
   for (const road of model.roads) { ctx.beginPath(); tracePath(ctx, road, false); ctx.stroke() }
   return canvas
 }

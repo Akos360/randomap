@@ -2,9 +2,11 @@ import * as Comlink from 'comlink'
 import { useEffect, useRef, useState } from 'react'
 import type { Island, IslandParams, Stage } from '../gen/island'
 import type { GeneratorApi } from '../gen/worker'
+import type { MapModel } from '../render2d/model'
 
 export interface IslandResult {
   island: Island
+  model: MapModel
   ms: number
 }
 

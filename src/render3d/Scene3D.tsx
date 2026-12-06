@@ -8,16 +8,18 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { area } from '../render2d/geometry'
 import { renderTerrainTexture } from '../render2d/draw'
-import type { MapModel } from '../render2d/model'
-import { buildHeightfield, cellHeight, SEA_DEPTH } from './heightfield'
-import { PALETTE } from '../render2d/model'
+import { PALETTE, TreeKind, type MapModel } from '../render2d/model'
+import { rngFromSeed } from '../gen/random'
+import { buildHeightfield, sampleRelief, SEA_DEPTH } from './heightfield'
+import { buildTerrain } from './terrain'
 
-const GRID = 257
 // Phones and small machines get a lighter scene: fewer pixels, smaller shadow and colour maps.
 const nav = navigator as Navigator & { deviceMemory?: number }
 const LOW_END = matchMedia('(pointer: coarse)').matches || (navigator.hardwareConcurrency ?? 8) <= 4 || (nav.deviceMemory ?? 8) <= 4
-const QUALITY = LOW_END ? { dpr: [1, 1.5] as [number, number], shadow: 1024, texture: 1024 } : { dpr: [1, 2] as [number, number], shadow: 2048, texture: 2048 }
-const SKY = '#cfd9d6'
+const QUALITY = LOW_END
+  ? { dpr: [1, 1.5] as [number, number], shadow: 1024, texture: 2048, steps: [2, 4, 8], distances: [0, 300, 650], denseTrees: false }
+  : { dpr: [1, 2] as [number, number], shadow: 2048, texture: 4096, steps: [1, 2, 4, 8], distances: [0, 240, 480, 850], denseTrees: true }
+const SKY = '#1e272d'
 const SUN = new THREE.Vector3(-0.55, 0.62, -0.55).normalize()
 
 export interface Scene3DProps {
@@ -43,8 +45,8 @@ export default function Scene3D(props: Scene3DProps) {
       aria-label={`3D view of ${props.model.island.settlements.islandName}`}
     >
       <color attach="background" args={[SKY]} />
-      <fog attach="fog" args={[SKY, 900, 2600]} />
-      <hemisphereLight args={['#f4efe2', '#6b7d68', 0.9]} />
+      <fog attach="fog" args={[SKY, 1000, 2900]} />
+      <hemisphereLight args={['#e9eef0', '#4d5a4c', 0.85]} />
       <directionalLight
         castShadow
         position={SUN.clone().multiplyScalar(900).toArray()}
@@ -60,7 +62,8 @@ export default function Scene3D(props: Scene3DProps) {
       />
       <Terrain model={props.model} />
       <Water />
-      <Towns model={props.model} />
+      <Trees model={props.model} />
+      <Settlements model={props.model} />
       <LabelProjector model={props.model} refs={labelRefs} />
       <CameraRig {...props} />
     </Canvas>
@@ -94,52 +97,38 @@ function LabelProjector({ model, refs }: { model: MapModel; refs: React.RefObjec
   return null
 }
 
+/** The island's relief: from the worker, or built here if missing. */
+const reliefCache = new WeakMap<MapModel, Float32Array>()
+function reliefOf(model: MapModel): Float32Array {
+  let r = model.island.relief ?? reliefCache.get(model)
+  if (!r) { r = buildHeightfield(model.island); reliefCache.set(model, r) }
+  return r
+}
+const groundAt = (model: MapModel, x: number, y: number) => sampleRelief(reliefOf(model), model.island.mesh.width, x, y)
+
 const toWorld = (model: MapModel, cell: number, lift = 0) => {
   const { mesh } = model.island
-  return new THREE.Vector3(mesh.points[2 * cell] - mesh.width / 2, cellHeight(model.island, cell) + lift, mesh.points[2 * cell + 1] - mesh.height / 2)
+  const x = mesh.points[2 * cell], y = mesh.points[2 * cell + 1]
+  return new THREE.Vector3(x - mesh.width / 2, groundAt(model, x, y) + lift, y - mesh.height / 2)
 }
 
 function Terrain({ model }: { model: MapModel }) {
-  const { geometry, texture } = useMemo(() => {
-    const { mesh } = model.island
-    const heights = buildHeightfield(model.island, GRID)
-    const pos = new Float32Array(GRID * GRID * 3)
-    const uv = new Float32Array(GRID * GRID * 2)
-    for (let j = 0; j < GRID; j++) {
-      for (let i = 0; i < GRID; i++) {
-        const k = j * GRID + i
-        pos[3 * k] = (i / (GRID - 1)) * mesh.width - mesh.width / 2
-        pos[3 * k + 1] = heights[k]
-        pos[3 * k + 2] = (j / (GRID - 1)) * mesh.height - mesh.height / 2
-        uv[2 * k] = i / (GRID - 1)
-        uv[2 * k + 1] = 1 - j / (GRID - 1) // canvas row 0 is the north edge
-      }
-    }
-    const index = new Uint32Array((GRID - 1) * (GRID - 1) * 6)
-    let n = 0
-    for (let j = 0; j < GRID - 1; j++) {
-      for (let i = 0; i < GRID - 1; i++) {
-        const a = j * GRID + i, b = a + 1, c = a + GRID, d = c + 1
-        index.set([a, c, b, b, c, d], n); n += 6
-      }
-    }
-    const geometry = new THREE.BufferGeometry()
-    geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3))
-    geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2))
-    geometry.setIndex(new THREE.BufferAttribute(index, 1))
-    geometry.computeVertexNormals()
+  const { group, texture, material } = useMemo(() => {
     const texture = new THREE.CanvasTexture(renderTerrainTexture(model, QUALITY.texture))
     texture.colorSpace = THREE.SRGBColorSpace
     texture.anisotropy = 8
-    return { geometry, texture }
+    const material = new THREE.MeshStandardMaterial({ map: texture, roughness: 0.95, metalness: 0 })
+    const group = buildTerrain(reliefOf(model), material, { steps: QUALITY.steps, distances: QUALITY.distances, chunks: 8, size: model.island.mesh.width })
+    return { group, texture, material }
   }, [model])
-  useEffect(() => () => { geometry.dispose(); texture.dispose() }, [geometry, texture])
+  useEffect(() => () => {
+    group.traverse((o) => { if (o instanceof THREE.Mesh) o.geometry.dispose() })
+    texture.dispose(); material.dispose()
+  }, [group, texture, material])
 
   return (
     <>
-      <mesh geometry={geometry} castShadow receiveShadow>
-        <meshStandardMaterial map={texture} roughness={0.95} metalness={0} />
-      </mesh>
+      <primitive object={group} />
       {/* sea floor beyond the map, at the depth the terrain's edge reaches, so the edge never shows */}
       <mesh rotation-x={-Math.PI / 2} position-y={-SEA_DEPTH - 2.05} receiveShadow>
         <planeGeometry args={[6000, 6000]} />
@@ -147,6 +136,45 @@ function Terrain({ model }: { model: MapModel }) {
       </mesh>
     </>
   )
+}
+
+/** Every tree symbol of the map as a small 3D tree: two instanced meshes, a few draw calls for thousands of trees. */
+function Trees({ model }: { model: MapModel }) {
+  const meshes = useMemo(() => {
+    const { mesh } = model.island
+    const trees = model.trees.filter((t) => QUALITY.denseTrees || !t.tier)
+    const rng = rngFromSeed(`${model.island.seed}:trees3d`)
+    const build = (kinds: number[], geo: THREE.BufferGeometry, colours: string[]) => {
+      const list = trees.filter((t) => kinds.includes(t.kind))
+      const inst = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({ roughness: 0.9, flatShading: true }), Math.max(1, list.length))
+      const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), p = new THREE.Vector3(), c = new THREE.Color()
+      let k = 0
+      for (const t of list) {
+        const ground = groundAt(model, t.x, t.y)
+        if (ground < 1) continue
+        const s = t.size * 0.95
+        p.set(t.x - mesh.width / 2, ground, t.y - mesh.height / 2)
+        q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rng() * Math.PI * 2)
+        sc.set(s, s * (0.85 + rng() * 0.3), s)
+        inst.setMatrixAt(k, m.compose(p, q, sc))
+        inst.setColorAt(k, c.set(colours[Math.floor(rng() * colours.length)]).offsetHSL(0, 0, (rng() - 0.5) * 0.06))
+        k++
+      }
+      inst.count = k
+      inst.castShadow = !LOW_END
+      inst.receiveShadow = true
+      return inst
+    }
+    // unit-sized shapes sitting on y = 0
+    const cone = new THREE.ConeGeometry(0.42, 1.5, 6).translate(0, 0.75, 0)
+    const blob = new THREE.IcosahedronGeometry(0.55, 1).scale(1, 0.9, 1).translate(0, 0.75, 0)
+    return [
+      build([TreeKind.Conifer], cone, ['#3f5a3c', '#4a6343', '#365236']),
+      build([TreeKind.Broadleaf, TreeKind.Jungle], blob, ['#5f7a45', '#6d8a4c', '#56713f', '#7a8f4f']),
+    ]
+  }, [model])
+  useEffect(() => () => meshes.forEach((m) => { m.geometry.dispose(); (m.material as THREE.Material).dispose(); m.dispose() }), [meshes])
+  return <>{meshes.map((m, i) => <primitive key={i} object={m} />)}</>
 }
 
 const waterVertex = /* glsl */ `
@@ -207,28 +235,41 @@ function Water() {
   )
 }
 
-function Towns({ model }: { model: MapModel }) {
-  const towns = model.island.settlements.settlements
-  return (
-    <group>
-      {towns.map((t) => {
-        const p = toWorld(model, t.cell)
-        const s = t.kind === 'capital' ? 1.8 : t.kind === 'town' ? 1.25 : 0.8
-        return (
-          <group key={t.cell} position={p} scale={s}>
-            <mesh castShadow position-y={2.5}>
-              <boxGeometry args={[5, 5, 5]} />
-              <meshStandardMaterial color="#efe6d2" roughness={0.9} />
-            </mesh>
-            <mesh castShadow position-y={6.5} rotation-y={Math.PI / 4}>
-              <coneGeometry args={[4.4, 3.5, 4]} />
-              <meshStandardMaterial color="#9b4f37" roughness={0.8} />
-            </mesh>
-          </group>
-        )
-      })}
-    </group>
-  )
+/** Each settlement as a cluster of houses (a keep in the capital), all instanced. */
+function Settlements({ model }: { model: MapModel }) {
+  const meshes = useMemo(() => {
+    const { mesh } = model.island
+    const rng = rngFromSeed(`${model.island.seed}:houses`)
+    const houses: { x: number; y: number; z: number; s: number; r: number; tall: number }[] = []
+    for (const t of model.island.settlements.settlements) {
+      const cx = mesh.points[2 * t.cell], cy = mesh.points[2 * t.cell + 1]
+      const count = t.kind === 'capital' ? 16 : t.kind === 'town' ? 8 : 3
+      const spread = t.kind === 'capital' ? 11 : t.kind === 'town' ? 7.5 : 4
+      if (t.kind === 'capital') houses.push({ x: cx, y: cy, z: groundAt(model, cx, cy), s: 4.2, r: 0, tall: 2.2 })
+      for (let h = 0; h < count; h++) {
+        const a = rng() * Math.PI * 2, d = (0.35 + rng() * 0.65) * spread
+        const x = cx + Math.cos(a) * d, y = cy + Math.sin(a) * d
+        const z = groundAt(model, x, y)
+        if (z < 0.8) continue
+        houses.push({ x, y, z, s: 1.6 + rng() * 1.2, r: rng() * Math.PI, tall: 1 })
+      }
+    }
+    const body = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0)
+    const roof = new THREE.ConeGeometry(0.82, 0.7, 4).rotateY(Math.PI / 4).translate(0, 0.35, 0)
+    const bodies = new THREE.InstancedMesh(body, new THREE.MeshStandardMaterial({ color: '#e9dfca', roughness: 0.9 }), houses.length)
+    const roofs = new THREE.InstancedMesh(roof, new THREE.MeshStandardMaterial({ color: '#9b4f37', roughness: 0.8 }), houses.length)
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0)
+    houses.forEach((h, i) => {
+      q.setFromAxisAngle(up, h.r)
+      const base = new THREE.Vector3(h.x - mesh.width / 2, h.z - 0.3, h.y - mesh.height / 2)
+      bodies.setMatrixAt(i, m.compose(base, q, new THREE.Vector3(h.s, h.s * 0.8 * h.tall, h.s)))
+      roofs.setMatrixAt(i, m.compose(base.clone().setY(base.y + h.s * 0.8 * h.tall), q, new THREE.Vector3(h.s, h.s, h.s)))
+    })
+    for (const im of [bodies, roofs]) { im.castShadow = true; im.receiveShadow = true }
+    return [bodies, roofs]
+  }, [model])
+  useEffect(() => () => meshes.forEach((m) => { m.geometry.dispose(); (m.material as THREE.Material).dispose(); m.dispose() }), [meshes])
+  return <>{meshes.map((m, i) => <primitive key={i} object={m} />)}</>
 }
 
 /** Intro move, orbit controls and the fly-around path. */

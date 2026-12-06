@@ -3,7 +3,7 @@ import { renderMap, type View } from '../render2d/draw'
 import { fontsReady } from '../render2d/exportPng'
 import type { MapModel } from '../render2d/model'
 
-const MAX_ZOOM = 8
+const MAX_ZOOM = 12
 
 /**
  * The drawn map with pan (drag) and zoom (wheel, pinch, double-click).
@@ -37,7 +37,7 @@ export function MapView({ model, insets = NO_INSETS }: { model: MapModel; insets
       const clamp = (v: number, half: number) => (half >= mapW / 2 ? mapW / 2 : Math.min(mapW - half, Math.max(half, v)))
       cam.current.cx = clamp(cam.current.cx, freeW / 2 / scale)
       cam.current.cy = clamp(cam.current.cy, freeH / 2 / scale)
-      return { scale, ox: midX - cam.current.cx * scale, oy: midY - cam.current.cy * scale, labelScale: d * zoom ** 0.35 }
+      return { scale, ox: midX - cam.current.cx * scale, oy: midY - cam.current.cy * scale, labelScale: d * zoom ** 0.35, detail: zoom }
     }
     const draw = () => {
       frame = 0

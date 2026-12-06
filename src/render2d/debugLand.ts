@@ -62,6 +62,44 @@ export function drawDebugLand(ctx: CanvasRenderingContext2D, island: Island, vie
     ctx.stroke()
   }
 
+  // Roads, then settlements and labels on top.
+  const { settlements, roads, features, islandName } = island.settlements
+  const px = (c: number) => mesh.points[2 * c], py = (c: number) => mesh.points[2 * c + 1]
+  ctx.strokeStyle = 'rgba(110, 70, 40, 0.85)'
+  ctx.lineWidth = 1.6
+  ctx.setLineDash([5, 3])
+  for (const road of roads) {
+    ctx.beginPath()
+    ctx.moveTo(px(road[0]), py(road[0]))
+    for (let k = 1; k < road.length; k++) ctx.lineTo(px(road[k]), py(road[k]))
+    ctx.stroke()
+  }
+  ctx.setLineDash([])
+
+  ctx.textAlign = 'center'
+  ctx.lineJoin = 'round'
+  const label = (text: string, x: number, y: number, size: number, style = '') => {
+    ctx.font = `${style} ${size}px Georgia, serif`
+    ctx.lineWidth = 3
+    ctx.strokeStyle = 'rgba(245, 236, 215, 0.85)'
+    ctx.strokeText(text, x, y)
+    ctx.fillStyle = 'rgb(45, 35, 25)'
+    ctx.fillText(text, x, y)
+  }
+  for (const t of settlements) {
+    const x = px(t.cell), y = py(t.cell)
+    const r = t.kind === 'capital' ? 7 : t.kind === 'town' ? 5 : 3
+    ctx.fillStyle = 'rgb(45, 35, 25)'
+    ctx.beginPath()
+    if (t.kind === 'capital') ctx.rect(x - r, y - r, 2 * r, 2 * r)
+    else ctx.arc(x, y, r, 0, Math.PI * 2)
+    ctx.fill()
+    if (t.kind !== 'village') label(t.name, x, y - r - 5, t.kind === 'capital' ? 18 : 14)
+    else label(t.name, x, y - r - 4, 11)
+  }
+  for (const f of features) label(f.name, px(f.cell), py(f.cell) + (f.kind === 'peak' ? 18 : 4), 12, 'italic')
+  label(islandName, mesh.width / 2, 50, 34, 'bold')
+
   if (view === 'moisture') {
     // wind arrow in the corner
     const cx = 60, cy = 60, wx = Math.cos(water.wind), wy = Math.sin(water.wind)

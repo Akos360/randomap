@@ -5,6 +5,7 @@
 // 3. Dips that had to be filled deeply become lakes.
 // 4. Moisture comes from nearby water, minus the dry "rain shadow" behind
 //    mountains, as seen from a per-seed wind direction.
+import { MinHeap } from './heap'
 import type { Land } from './land'
 import type { Mesh } from './mesh'
 
@@ -30,40 +31,6 @@ export interface Water {
   moisture: Float32Array
   /** Direction the wind blows towards, in radians. */
   wind: number
-}
-
-/** Min-heap of cell indices keyed by height, for the priority flood. */
-class MinHeap {
-  private keys: Float64Array
-  private vals: Int32Array
-  size = 0
-  constructor(capacity: number) {
-    this.keys = new Float64Array(capacity)
-    this.vals = new Int32Array(capacity)
-  }
-  push(key: number, val: number) {
-    let i = this.size++
-    while (i > 0) {
-      const p = (i - 1) >> 1
-      if (this.keys[p] <= key) break
-      this.keys[i] = this.keys[p]; this.vals[i] = this.vals[p]; i = p
-    }
-    this.keys[i] = key; this.vals[i] = val
-  }
-  pop(): number {
-    const top = this.vals[0]
-    const key = this.keys[--this.size], val = this.vals[this.size]
-    let i = 0
-    for (;;) {
-      let c = 2 * i + 1
-      if (c >= this.size) break
-      if (c + 1 < this.size && this.keys[c + 1] < this.keys[c]) c++
-      if (this.keys[c] >= key) break
-      this.keys[i] = this.keys[c]; this.vals[i] = this.vals[c]; i = c
-    }
-    this.keys[i] = key; this.vals[i] = val
-    return top
-  }
 }
 
 const LAKE_DEPTH = 0.02 // a filled dip deeper than this becomes a lake

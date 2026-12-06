@@ -4,25 +4,28 @@
 import { DEFAULT_LAND, shapeLand, type Land, type LandParams } from './land'
 import { buildMesh, poissonPoints, spacingFor, type Mesh } from './mesh'
 import { rngFromSeed } from './random'
+import { computeWater, DEFAULT_WATER, type Water, type WaterParams } from './water'
 
 export const MAP_SIZE = 1000
 
-export interface IslandParams extends LandParams {
+export interface IslandParams extends LandParams, WaterParams {
   cells: number
 }
 
-export const DEFAULT_PARAMS: IslandParams = { cells: 8000, ...DEFAULT_LAND }
+export const DEFAULT_PARAMS: IslandParams = { cells: 8000, ...DEFAULT_LAND, ...DEFAULT_WATER }
 
 export interface Island {
   seed: string
   params: IslandParams
   mesh: Mesh
   land: Land
+  water: Water
 }
 
 export function generateIsland(seed: string, params: IslandParams = DEFAULT_PARAMS): Island {
   const stage = (name: string) => rngFromSeed(`${seed}:${name}`)
   const mesh = buildMesh(poissonPoints(stage('mesh'), MAP_SIZE, MAP_SIZE, spacingFor(MAP_SIZE, MAP_SIZE, params.cells)), MAP_SIZE, MAP_SIZE)
   const land = shapeLand(mesh, stage('land'), params)
-  return { seed, params, mesh, land }
+  const water = computeWater(mesh, land, stage('water'), params)
+  return { seed, params, mesh, land, water }
 }

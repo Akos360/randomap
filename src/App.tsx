@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_PARAMS, generateIsland } from './gen/island'
 import { drawDebugCells } from './render2d/debugCells'
-import { drawDebugLand } from './render2d/debugLand'
+import { drawDebugLand, type DebugView } from './render2d/debugLand'
 
 function generate(seed: string, seaLevel: number) {
   const t = performance.now()
@@ -9,12 +9,12 @@ function generate(seed: string, seaLevel: number) {
   return { island, ms: performance.now() - t }
 }
 
-// Debug view of the generator stages so far (cells, land).
+// Debug view of the generator stages so far (cells, land, water).
 // The real map renderer and UI replace this in later phases.
 export default function App() {
   const [seed, setSeed] = useState(() => new URLSearchParams(location.search).get('seed') ?? 'randomap')
   const [seaLevel, setSeaLevel] = useState(0)
-  const [showCells, setShowCells] = useState(false)
+  const [view, setView] = useState<DebugView | 'cells'>('height')
   const canvas = useRef<HTMLCanvasElement>(null)
 
   const { island, ms } = useMemo(() => generate(seed, seaLevel), [seed, seaLevel])
@@ -25,10 +25,10 @@ export default function App() {
     const px = Math.round(c.clientWidth * devicePixelRatio)
     c.width = c.height = px
     const ctx = c.getContext('2d')!
-    if (showCells) drawDebugCells(ctx, mesh)
-    else drawDebugLand(ctx, island)
+    if (view === 'cells') drawDebugCells(ctx, mesh)
+    else drawDebugLand(ctx, island, view)
     history.replaceState(null, '', `?seed=${encodeURIComponent(seed)}`)
-  }, [island, mesh, seed, showCells])
+  }, [island, mesh, seed, view])
 
   return (
     <main style={{ display: 'grid', gap: 12, justifyItems: 'center', padding: '24px 16px' }}>
@@ -44,8 +44,12 @@ export default function App() {
           <input id="seaLevel" type="range" min={-0.3} max={0.3} step={0.01} value={seaLevel} onChange={(e) => setSeaLevel(Number(e.target.value))} />
         </label>
         <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-          <input id="showCells" type="checkbox" checked={showCells} onChange={(e) => setShowCells(e.target.checked)} />
-          Show cells
+          View
+          <select id="view" value={view} onChange={(e) => setView(e.target.value as DebugView | 'cells')} style={{ font: 'inherit' }}>
+            <option value="height">Height</option>
+            <option value="moisture">Moisture</option>
+            <option value="cells">Cells</option>
+          </select>
         </label>
       </div>
       <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--ink-soft)' }}>

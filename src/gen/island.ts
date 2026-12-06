@@ -26,12 +26,32 @@ export interface Island {
   settlements: Settlements
 }
 
-export function generateIsland(seed: string, params: IslandParams = DEFAULT_PARAMS): Island {
-  const stage = (name: string) => rngFromSeed(`${seed}:${name}`)
-  const mesh = buildMesh(poissonPoints(stage('mesh'), MAP_SIZE, MAP_SIZE, spacingFor(MAP_SIZE, MAP_SIZE, params.cells)), MAP_SIZE, MAP_SIZE)
-  const land = shapeLand(mesh, stage('land'), params)
-  const water = computeWater(mesh, land, stage('water'), params)
+export const STAGES = ['Scattering points', 'Raising land', 'Running rivers', 'Growing biomes', 'Founding towns'] as const
+export type Stage = (typeof STAGES)[number]
+
+export function generateIsland(seed: string, params: IslandParams = DEFAULT_PARAMS, onStage?: (stage: Stage) => void): Island {
+  const rng = (name: string) => rngFromSeed(`${seed}:${name}`)
+  onStage?.('Scattering points')
+  const mesh = buildMesh(poissonPoints(rng('mesh'), MAP_SIZE, MAP_SIZE, spacingFor(MAP_SIZE, MAP_SIZE, params.cells)), MAP_SIZE, MAP_SIZE)
+  onStage?.('Raising land')
+  const land = shapeLand(mesh, rng('land'), params)
+  onStage?.('Running rivers')
+  const water = computeWater(mesh, land, rng('water'), params)
+  onStage?.('Growing biomes')
   const climate = computeClimate(mesh, land, water, params.seaLevel)
-  const settlements = placeSettlements(mesh, land, water, climate, stage('settlements'), params)
+  onStage?.('Founding towns')
+  const settlements = placeSettlements(mesh, land, water, climate, rng('settlements'), params)
   return { seed, params, mesh, land, water, climate, settlements }
+}
+
+/**
+ * Every typed-array buffer in an island, each once, so a worker can transfer
+ * them to the page instead of copying.
+ */
+export function islandBuffers(island: Island): ArrayBuffer[] {
+  const found = new Set<ArrayBuffer>()
+  for (const part of [island.mesh, island.land, island.water, island.climate]) {
+    for (const v of Object.values(part)) if (ArrayBuffer.isView(v)) found.add(v.buffer as ArrayBuffer)
+  }
+  return [...found]
 }

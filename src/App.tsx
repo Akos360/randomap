@@ -1,48 +1,48 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { DEFAULT_PARAMS, generateIsland } from './gen/island'
+import { useEffect, useRef, useState } from 'react'
+import { PARAM_SPECS, readState, writeState, type MapState } from './gen/params'
 import { drawDebugCells } from './render2d/debugCells'
 import { drawDebugLand, type DebugView } from './render2d/debugLand'
+import { useIsland } from './ui/useIsland'
 
-function generate(seed: string, seaLevel: number) {
-  const t = performance.now()
-  const island = generateIsland(seed, { ...DEFAULT_PARAMS, seaLevel })
-  return { island, ms: performance.now() - t }
-}
-
-// Debug view of the generator stages so far (cells, land, water, biomes).
-// The real map renderer and UI replace this in later phases.
+// Debug view of the generator until the styled map (Phase 7) and UI (Phase 9) land.
 export default function App() {
-  const [seed, setSeed] = useState(() => new URLSearchParams(location.search).get('seed') ?? 'randomap')
-  const [seaLevel, setSeaLevel] = useState(0)
+  const [state, setState] = useState<MapState>(() => readState(location.search))
   const [view, setView] = useState<DebugView | 'cells'>('biomes')
+  const { result, stage } = useIsland(state.seed, state.params)
   const canvas = useRef<HTMLCanvasElement>(null)
 
-  const { island, ms } = useMemo(() => generate(seed, seaLevel), [seed, seaLevel])
-  const { mesh } = island
+  useEffect(() => {
+    history.replaceState(null, '', writeState(state))
+  }, [state])
 
   useEffect(() => {
+    if (!result) return
     const c = canvas.current!
     const px = Math.round(c.clientWidth * devicePixelRatio)
     c.width = c.height = px
     const ctx = c.getContext('2d')!
-    if (view === 'cells') drawDebugCells(ctx, mesh)
-    else drawDebugLand(ctx, island, view)
-    history.replaceState(null, '', `?seed=${encodeURIComponent(seed)}`)
-  }, [island, mesh, seed, view])
+    if (view === 'cells') drawDebugCells(ctx, result.island.mesh)
+    else drawDebugLand(ctx, result.island, view)
+  }, [result, view])
+
+  const set = (patch: Partial<MapState['params']>) => setState((s) => ({ ...s, params: { ...s.params, ...patch } }))
 
   return (
     <main style={{ display: 'grid', gap: 12, justifyItems: 'center', padding: '24px 16px' }}>
       <h1 style={{ margin: 0 }}>RandoMap</h1>
       <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
         Seed
-        <input id="seed" value={seed} onChange={(e) => setSeed(e.target.value)} style={{ font: 'inherit', padding: '4px 8px' }} />
-        <button type="button" onClick={() => setSeed(Math.random().toString(36).slice(2, 8))} style={{ font: 'inherit' }}>Random</button>
+        <input id="seed" value={state.seed} maxLength={64} onChange={(e) => setState((s) => ({ ...s, seed: e.target.value }))} style={{ font: 'inherit', padding: '4px 8px' }} />
+        <button type="button" onClick={() => setState((s) => ({ ...s, seed: Math.random().toString(36).slice(2, 8) }))} style={{ font: 'inherit' }}>Random</button>
       </label>
       <div style={{ display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'center' }}>
-        <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          Sea level
-          <input id="seaLevel" type="range" min={-0.3} max={0.3} step={0.01} value={seaLevel} onChange={(e) => setSeaLevel(Number(e.target.value))} />
-        </label>
+        {PARAM_SPECS.map((spec) => (
+          <label key={spec.key} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            {spec.label}
+            <input id={spec.key} type="range" min={spec.min} max={spec.max} step={spec.step} value={state.params[spec.key]}
+              onChange={(e) => set({ [spec.key]: Number(e.target.value) })} />
+          </label>
+        ))}
         <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
           View
           <select id="view" value={view} onChange={(e) => setView(e.target.value as DebugView | 'cells')} style={{ font: 'inherit' }}>
@@ -53,10 +53,10 @@ export default function App() {
           </select>
         </label>
       </div>
-      <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--ink-soft)' }}>
-        {mesh.count.toLocaleString()} cells in {ms.toFixed(0)} ms
+      <p id="status" style={{ margin: 0, fontSize: '0.85rem', color: 'var(--ink-soft)' }} aria-live="polite">
+        {stage ? `${stage}…` : result ? `${result.island.mesh.count.toLocaleString()} cells in ${result.ms.toFixed(0)} ms` : 'Starting…'}
       </p>
-      <canvas ref={canvas} style={{ width: 'min(90vw, 80dvh)', aspectRatio: '1', background: 'rgba(255,255,255,0.25)' }} />
+      <canvas ref={canvas} style={{ width: 'min(90vw, 80dvh)', aspectRatio: '1', background: 'rgba(255,255,255,0.25)', opacity: stage ? 0.7 : 1, transition: 'opacity 150ms' }} />
     </main>
   )
 }

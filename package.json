@@ -13,6 +13,7 @@
     "deploy": "npm run build && firebase deploy --only hosting"
   },
   "dependencies": {
+    "comlink": "^4.4.2",
     "d3-delaunay": "^6.0.6",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

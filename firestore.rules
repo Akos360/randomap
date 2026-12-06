@@ -1,0 +1,58 @@
+rules_version = '2';
+
+// Gallery of saved islands. Only a seed and four settings are stored, so
+// everything shown is rebuilt from them. Likes: one like document per
+// visitor per island, and the count may only move together with it.
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function signedIn() { return request.auth != null; }
+    function between(v, lo, hi) { return v is number && v >= lo && v <= hi; }
+    function validParams(p) {
+      return p is map
+        && p.keys().hasOnly(['seaLevel', 'roughness', 'rivers', 'towns'])
+        && p.keys().hasAll(['seaLevel', 'roughness', 'rivers', 'towns'])
+        && between(p.seaLevel, -0.3, 0.3)
+        && between(p.roughness, 0.6, 1.6)
+        && between(p.rivers, 0.3, 2)
+        && p.towns is int && p.towns >= 0 && p.towns <= 8;
+    }
+    function likePath(id) {
+      return /databases/$(db)/documents/islands/$(id)/likes/$(request.auth.uid);
+    }
+
+    match /islands/{id} {
+      allow get, list: if true;
+
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['seed', 'params', 'createdBy', 'createdAt', 'likes'])
+        && request.resource.data.seed is string
+        && request.resource.data.seed.size() > 0
+        && request.resource.data.seed.size() <= 64
+        && validParams(request.resource.data.params)
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.likes == 0;
+
+      allow update: if signedIn()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes'])
+        && (
+          (request.resource.data.likes == resource.data.likes + 1
+            && !exists(likePath(id)) && existsAfter(likePath(id)))
+          || (request.resource.data.likes == resource.data.likes - 1
+            && exists(likePath(id)) && !existsAfter(likePath(id)))
+        );
+
+      match /likes/{uid} {
+        allow get: if signedIn() && uid == request.auth.uid;
+        allow create: if signedIn() && uid == request.auth.uid
+          && request.resource.data.keys().hasOnly(['at'])
+          && request.resource.data.at == request.time
+          && getAfter(/databases/$(db)/documents/islands/$(id)).data.likes
+             == get(/databases/$(db)/documents/islands/$(id)).data.likes + 1;
+        allow delete: if signedIn() && uid == request.auth.uid
+          && getAfter(/databases/$(db)/documents/islands/$(id)).data.likes
+             == get(/databases/$(db)/documents/islands/$(id)).data.likes - 1;
+      }
+    }
+  }
+}

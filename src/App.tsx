@@ -6,6 +6,7 @@ import { drawDebugLand, type DebugView } from './render2d/debugLand'
 import { exportPng } from './render2d/exportPng'
 import { buildMapModel } from './render2d/model'
 import { ErrorBoundary } from './ui/ErrorBoundary'
+import { Gallery } from './ui/Gallery'
 import { MapView, type Insets } from './ui/MapView'
 import { randomSeed } from './ui/seedWords'
 import { useIsland } from './ui/useIsland'
@@ -52,6 +53,9 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [toast, setToast] = useState('')
   const [spins, setSpins] = useState(0)
+  const [galleryOpen, setGalleryOpen] = useState(false)
+  const [galleryVersion, setGalleryVersion] = useState(0)
+  const [saving, setSaving] = useState(false)
   const { result, stage } = useIsland(state.seed, state.params)
   const model = useMemo(() => (result ? buildMapModel(result.island) : null), [result])
   const narrow = useMedia(NARROW)
@@ -108,10 +112,12 @@ export default function App() {
       if (e.key === 'Escape') { setSettingsOpen(false); setFlying(false); return }
       // typing a seed must not trigger shortcuts
       if ((e.target as HTMLElement).matches('input:not([type=range]), textarea, select')) return
+      if (document.querySelector('dialog.gallery[open]')) return
       const k = e.key.toLowerCase()
       if (k === 'r') reroll()
       else if (k === 'm') toggleView()
       else if (k === 's') setSettingsOpen((o) => !o)
+      else if (k === 'g') setGalleryOpen(true)
     }
     addEventListener('keydown', onKey)
     return () => removeEventListener('keydown', onKey)
@@ -137,6 +143,20 @@ export default function App() {
     if (!model) return
     notify('Drawing a large map for download…')
     await exportPng(model)
+  }
+
+  const save = async () => {
+    setSaving(true)
+    try {
+      const { saveIsland } = await import('./gallery/store')
+      const { created } = await saveIsland(state)
+      notify(created ? `${islandName} is now in the gallery.` : `${islandName} is already in the gallery.`)
+      setGalleryVersion((n) => n + 1)
+    } catch {
+      notify('Saving failed. Check your connection and try again.')
+    } finally {
+      setSaving(false)
+    }
   }
 
   const setParam = (key: ParamSpec['key'], v: number) => setState((s) => ({ ...s, params: { ...s.params, [key]: v } }))
@@ -185,6 +205,10 @@ export default function App() {
             <Icon d="M12 3v12m-5-5l5 5 5-5M4 20h16" />
             <span className="lbl">PNG</span>
           </button>
+          <button type="button" className="btn" onClick={() => setGalleryOpen(true)} aria-label="Gallery and island of the day" title="Gallery and island of the day (G)">
+            <Icon d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" />
+            <span className="lbl">Gallery</span>
+          </button>
           <button type="button" className="btn" aria-expanded={settingsOpen} aria-controls="settings" onClick={() => setSettingsOpen((o) => !o)} aria-label="Island settings" title="Island settings (S)">
             <Icon d="M4 6h9m4 0h3M4 12h3m4 0h9M4 18h11m4 0h1M15 4v4M9 10v4M17 16v4" />
             <span className="lbl">Settings</span>
@@ -200,6 +224,10 @@ export default function App() {
         </label>
         <button type="button" className="seal" onClick={reroll} aria-label="New island" title="New island (R)">
           <WaxSeal turn={spins} />
+        </button>
+        <button type="button" className="btn" onClick={save} disabled={!result || saving || !!stage} aria-label="Save to gallery" title="Save to gallery">
+          <Icon d="M6 3h12v18l-6-4-6 4z" />
+          <span className="lbl">{saving ? 'Saving…' : 'Save'}</span>
         </button>
         <p id="status" className="status" aria-live="polite">
           {stage ? `${stage}…` : result ? `${result.island.mesh.count.toLocaleString()} cells · ${result.ms.toFixed(0)} ms` : 'Surveying…'}
@@ -237,8 +265,11 @@ export default function App() {
             </select>
           </label>
         )}
-        <p className="keys"><span><kbd>R</kbd> new island</span><span><kbd>M</kbd> map / 3D</span><span><kbd>S</kbd> settings</span></p>
+        <p className="keys"><span><kbd>R</kbd> new island</span><span><kbd>M</kbd> map / 3D</span><span><kbd>S</kbd> settings</span><span><kbd>G</kbd> gallery</span></p>
       </dialog>
+
+      <Gallery open={galleryOpen} onClose={() => setGalleryOpen(false)} version={galleryVersion}
+        onPick={(picked) => { setState(picked); setView((v) => (v === '3d' ? v : 'map')) }} />
 
       <div className="toasts" role="region" aria-label="Notifications">
         <p role="status" className={toast ? 'toast show' : 'toast'}>{toast}</p>

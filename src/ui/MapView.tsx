@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useRef } from 'react'
-import type { Island } from '../gen/island'
+import { useEffect, useRef } from 'react'
 import { renderMap, type View } from '../render2d/draw'
 import { fontsReady } from '../render2d/exportPng'
-import { buildMapModel, type MapModel } from '../render2d/model'
+import type { MapModel } from '../render2d/model'
 
 const MAX_ZOOM = 8
 
@@ -11,13 +10,11 @@ const MAX_ZOOM = 8
  * Zoom and pan live in a ref, not React state: they change every frame
  * during a gesture and only the canvas needs to know.
  */
-export function MapView({ island, onModel }: { island: Island; onModel?: (m: MapModel) => void }) {
-  const model = useMemo(() => buildMapModel(island), [island])
+export function MapView({ model }: { model: MapModel }) {
+  const { island } = model
   const canvas = useRef<HTMLCanvasElement>(null)
   const cam = useRef({ zoom: 1, cx: island.mesh.width / 2, cy: island.mesh.height / 2 })
   const redraw = useRef<() => void>(() => {})
-
-  useEffect(() => { onModel?.(model) }, [model, onModel])
 
   useEffect(() => {
     const c = canvas.current!

@@ -467,3 +467,37 @@ function layoutOnPath(ctx: CanvasRenderingContext2D, text: string, path: Line, s
     }
   }
 }
+
+/**
+ * Texture for the 3D terrain: the map's colours, lakes, rivers and
+ * roads, but no coast ink, symbols or labels: in 3D the waterline, the
+ * relief and the floating names do that job.
+ */
+export function renderTerrainTexture(model: MapModel, size: number): HTMLCanvasElement {
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = size
+  const ctx = canvas.getContext('2d')!
+  const { mesh } = model.island
+  const s = size / mesh.width
+  ctx.scale(s, s)
+  ctx.lineJoin = 'round'
+  ctx.lineCap = 'round'
+  if (model.tint) {
+    ctx.imageSmoothingQuality = 'high'
+    ctx.drawImage(model.tint, 0, 0, mesh.width, mesh.height)
+  }
+  ctx.fillStyle = `rgb(${PALETTE.lake.join(',')})`
+  for (const loop of model.lakes) { ctx.beginPath(); tracePath(ctx, loop, true); ctx.fill() }
+  ctx.strokeStyle = PALETTE.river
+  for (const r of model.rivers) {
+    for (let i = 3; i < r.length; i += 3) {
+      ctx.lineWidth = (r[i - 1] + r[i + 2]) / 2
+      ctx.beginPath(); ctx.moveTo(r[i - 3], r[i - 2]); ctx.lineTo(r[i], r[i + 1]); ctx.stroke()
+    }
+  }
+  ctx.strokeStyle = PALETTE.road
+  ctx.lineWidth = 1.2
+  ctx.setLineDash([4, 2.6])
+  for (const road of model.roads) { ctx.beginPath(); tracePath(ctx, road, false); ctx.stroke() }
+  return canvas
+}
